@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type CourseStats, type LogStatus, type NewCourseInput } from '@/lib/api';
-import { CACHE_KEYS, getCached, applyOptimisticAttendance } from '@/lib/offline-store';
+import { api, type CourseStats, type LogStatus, type NewCourseInput, type UpdateCourseInput } from '@/lib/api';
+import { CACHE_KEYS, getCached, setCached, applyOptimisticAttendance } from '@/lib/offline-store';
 
 export function useCourses() {
   const [courses, setCourses] = useState<CourseStats[]>(
@@ -82,5 +82,37 @@ export function useCourses() {
     await fetchStats();
   }, [fetchStats]);
 
-  return { courses, loading, error, refetch: fetchStats, logAttendance, addCourse };
+  const updateCourse = useCallback(async (id: string, input: UpdateCourseInput) => {
+    const updated = await api.updateCourse(id, input);
+    const next = (getCached<CourseStats[]>(CACHE_KEYS.courses) ?? []).map((course) =>
+      course.id === id
+        ? {
+            ...course,
+            code: updated.code,
+            name: updated.name,
+            credits: updated.credits,
+            totalLectures: updated.totalLectures,
+            requiredRatio: updated.requiredRatio,
+            isLab: updated.isLab,
+          }
+        : course,
+    );
+    setCached(CACHE_KEYS.courses, next);
+    setCourses(next);
+    await fetchStats();
+  }, [fetchStats]);
+
+  const deleteCourse = useCallback(async (id: string) => {
+    const previous = getCached<CourseStats[]>(CACHE_KEYS.courses) ?? [];
+    const next = previous.filter((course) => course.id !== id);
+    setCached(CACHE_KEYS.courses, next);
+    setCourses(next);
+    try {
+      await api.deleteCourse(id);
+    } finally {
+      await fetchStats();
+    }
+  }, [fetchStats]);
+
+  return { courses, loading, error, refetch: fetchStats, logAttendance, addCourse, updateCourse, deleteCourse };
 }

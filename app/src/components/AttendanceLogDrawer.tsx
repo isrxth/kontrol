@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { formatLogDate } from '@/lib/dates';
 import { LOG_STATUS, type LogStatusKey } from '@/lib/attendance-status';
 import { GlassSheet } from '@/components/ui/GlassSheet';
+import { LabBadge } from '@/components/LabBadge';
 
 interface AttendanceLogDrawerProps {
   course: CourseStats | null;
@@ -107,7 +108,10 @@ export function AttendanceLogDrawer({ course, open, onClose }: AttendanceLogDraw
           <div className="flex items-end justify-between gap-2">
             <div>
               <p className="text-xs font-mono font-semibold text-slate-400">{course?.code}</p>
-              <h3 className="text-lg font-bold text-white">{course?.name}</h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-lg font-bold text-white">{course?.name}</h3>
+                {course?.isLab && <LabBadge />}
+              </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 {effectiveAttended} attended{ghostCount > 0 ? ` · ${ghostCount} ghosted` : ''} ·
                 {skippedCount} skipped · {course?.cancelledCount} cancelled

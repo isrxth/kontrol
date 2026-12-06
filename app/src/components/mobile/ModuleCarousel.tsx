@@ -1,5 +1,6 @@
 import { memo } from 'react';
-import { Plus, CheckCircle, AlertTriangle, ShieldAlert } from 'lucide-react';
+import { Plus, CheckCircle, AlertTriangle, ShieldAlert, Pencil } from 'lucide-react';
+import { LabBadge } from '@/components/LabBadge';
 import type { CourseStats } from '@/lib/api';
 
 interface ModuleCarouselProps {
@@ -7,6 +8,7 @@ interface ModuleCarouselProps {
   selectedCourseId?: string | null;
   onAddModule: () => void;
   onSelectCourse?: (course: CourseStats) => void;
+  onEditCourse?: (course: CourseStats) => void;
 }
 
 const RISK_DOT: Record<string, string> = {
@@ -32,6 +34,7 @@ export const ModuleCarousel = memo(function ModuleCarousel({
   selectedCourseId,
   onAddModule,
   onSelectCourse,
+  onEditCourse,
 }: ModuleCarouselProps) {
   return (
     <div
@@ -59,15 +62,29 @@ export const ModuleCarousel = memo(function ModuleCarousel({
           >
             {/* Top row */}
             <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-mono font-bold text-white/90 tabular-nums truncate">
-                {course.code}
-              </span>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex min-w-0 items-center gap-1">
+                <span className="text-[11px] font-mono font-bold text-white/90 tabular-nums truncate">
+                  {course.code}
+                </span>
+                {course.isLab && <LabBadge />}
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
                 {isSelected && (
                   <span className="text-[9px] font-bold text-indigo-300 bg-indigo-500/25 px-1.5 py-0.5 rounded-full border border-indigo-400/40 leading-none">
                     ACTIVE
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditCourse?.(course);
+                  }}
+                  aria-label={`Edit ${course.code}`}
+                  className="rounded-md p-0.5 text-slate-400 hover:text-white hover:bg-white/10 transition-all"
+                >
+                  <Pencil size={11} />
+                </button>
                 <RiskIcon size={12} className={RISK_TEXT[course.riskLevel]} />
                 <span className={`w-1.5 h-1.5 rounded-full ${RISK_DOT[course.riskLevel]}`} />
               </div>

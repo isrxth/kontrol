@@ -5,7 +5,6 @@ import { GlassTabs, GlassTabsList, GlassTabsTrigger } from '@/components/glassyu
 import { GlassSurface } from '@/components/glassyui/glass-surface';
 import { GlassPanel } from '@/components/glassyui/glass-panel';
 import { GlassButton } from '@/components/glassyui/glass-button';
-import { GlassInput } from '@/components/glassyui/glass-input';
 import { DashboardDesktopSkeleton } from '@/components/ui/GlassySkeleton';
 import { useCourses } from '@/hooks/useCourses';
 import { useTimetable } from '@/hooks/useTimetable';
@@ -14,12 +13,14 @@ import { useActivities } from '@/hooks/useActivities';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { MobileShell } from '@/components/mobile/MobileShell';
 import { AuthGate } from '@/components/AuthGate';
+import { ModuleFormModal } from '@/components/ModuleFormModal';
+import { LabBadge } from '@/components/LabBadge';
 import { syncAllNotifications } from '@/lib/notifications';
 import { useOutboxStatus } from '@/lib/offline-store';
 import { hapticAction, hapticTap, hapticWarning } from '@/lib/haptics';
 import { bucketOf } from '@/components/vault/vault';
-import type { CourseStats, TodaySlot, Activity } from '@/lib/api';
-import { ShieldCheck, Settings, CheckCircle, AlertTriangle, ShieldAlert, Plus, X, Zap, Clock, BookOpen, CalendarCheck, LayoutDashboard, Calendar, FolderGit2, Bell, Ghost, WifiOff, RefreshCw } from 'lucide-react';
+import type { CourseStats, TodaySlot, Activity, NewCourseInput } from '@/lib/api';
+import { ShieldCheck, Settings, CheckCircle, AlertTriangle, ShieldAlert, Plus, Zap, Clock, BookOpen, CalendarCheck, LayoutDashboard, Calendar, FolderGit2, Bell, Ghost, WifiOff, RefreshCw, Pencil } from 'lucide-react';
 
 const TimetableBoard = lazy(() =>
   import('@/components/timetable/TimetableBoard').then((m) => ({ default: m.TimetableBoard }))
@@ -52,13 +53,13 @@ export default function App() {
 
 function MainApp() {
   const [activeTab, setActiveTab] = useState('overview');
-  const { courses, loading, error, refetch, logAttendance, addCourse } = useCourses();
+  const { courses, loading, error, refetch, logAttendance, addCourse, updateCourse, deleteCourse } = useCourses();
   const timetable = useTimetable(courses, { onAttendanceLogged: refetch });
   const projectsCtrl = useProjects();
   const activitiesCtrl = useActivities();
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingCourse, setEditingCourse] = useState<CourseStats | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [saving, setSaving] = useState(false);
   const { isOffline, pendingCount, isSyncing, flush } = useOutboxStatus();
 
   useEffect(() => {
@@ -80,9 +81,6 @@ function MainApp() {
 
   const isMobile = useIsMobile();
 
-  const [form, setForm] = useState({ code: '', name: '', totalLectures: '', requiredPercent: '80' });
-  const [formError, setFormError] = useState<string | null>(null);
-
   // ── Mobile shell ─────────────────────────────────────────────────────────────
   if (isMobile) {
     return (
@@ -95,6 +93,8 @@ function MainApp() {
         activitiesCtrl={activitiesCtrl}
         logAttendance={logAttendance}
         addCourse={addCourse}
+        updateCourse={updateCourse}
+        deleteCourse={deleteCourse}
       />
     );
   }
@@ -107,34 +107,15 @@ function MainApp() {
     { id: 'notifications', label: 'Priority Hub', shortLabel: 'Priority', icon: Bell },
   ];
 
-  const handleAddCourse = async () => {
-    setFormError(null);
+  const handleSaveModule = async (input: NewCourseInput) => {
+    if (editingCourse) await updateCourse(editingCourse.id, input);
+    else await addCourse(input);
+    await timetable.refetch();
+  };
 
-    if (!form.code.trim() || !form.name.trim()) {
-      setFormError('Code and name are required.');
-      return;
-    }
-    const totalLectures = Number(form.totalLectures);
-    if (!Number.isInteger(totalLectures) || totalLectures < 1) {
-      setFormError('Total lectures must be a positive whole number.');
-      return;
-    }
-    const ratio = Number(form.requiredPercent) / 100;
-    if (Number.isNaN(ratio) || ratio <= 0 || ratio >= 1) {
-      setFormError('Requirement must be between 1% and 99%.');
-      return;
-    }
-
-    try {
-      setSaving(true);
-      await addCourse({ code: form.code.trim(), name: form.name.trim(), totalLectures, requiredRatio: ratio });
-      setForm({ code: '', name: '', totalLectures: '', requiredPercent: '80' });
-      setShowAddModal(false);
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to add module.');
-    } finally {
-      setSaving(false);
-    }
+  const handleDeleteModule = async (id: string) => {
+    await deleteCourse(id);
+    await timetable.refetch();
   };
 
   const eligibilitySummary = courses.length > 0
@@ -257,7 +238,18 @@ function MainApp() {
                       PRIMARY TARGET
                     </span>
                     <h3 className="text-2xl font-bold text-white mt-3">{courses[0].name}</h3>
-                    <p className="text-xs text-slate-400">{courses[0].code} • {Math.round(courses[0].requiredRatio * 100)}% Requirement</p>
+                    <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
+                      <span>{courses[0].code} • {Math.round(courses[0].requiredRatio * 100)}% Requirement</span>
+                      {courses[0].isLab && <LabBadge />}
+                      <button
+                        type="button"
+                        onClick={() => setEditingCourse(courses[0])}
+                        aria-label={`Edit ${courses[0].code}`}
+                        className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white transition-all"
+                      >
+                        <Pencil size={11} />
+                      </button>
+                    </div>
                   </div>
                   <div className="h-14 w-14 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-300">
                     <Zap size={26} />
@@ -395,6 +387,7 @@ function MainApp() {
                 <CourseCard
                   key={course.id}
                   course={course}
+                  onEdit={() => setEditingCourse(course)}
                   onSkip={() => {
                     if (course.remainingSkips <= 1) void hapticWarning();
                     else void hapticAction();
@@ -472,85 +465,18 @@ function MainApp() {
         </div>
       </nav>
 
-      {/* 5. Add Module Modal */}
-      {showAddModal && (
-        <div
-          className="fixed inset-0 z-[100] flex flex-col justify-end sm:justify-center items-center bg-black/70 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto"
-          onClick={() => { setShowAddModal(false); setFormError(null); }}
-        >
-          <GlassPanel
-            className="w-full max-w-md max-h-[90dvh] sm:max-h-[85vh] overflow-y-auto rounded-t-[28px] rounded-b-none sm:rounded-3xl border-b-0 sm:border-b p-5 sm:p-6 space-y-5 border-white/15 bg-slate-900/95 relative shadow-2xl mb-0 sm:my-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-1 sm:hidden" />
-            <div className="flex justify-between items-center">
-              <div>
-                <h3 className="text-xl font-bold text-white">Add Module</h3>
-                <p className="text-xs text-slate-400 mt-0.5">Track attendance risk for a new course</p>
-              </div>
-              <button
-                onClick={() => { setShowAddModal(false); setFormError(null); }}
-                className="p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-xl transition-all"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <GlassInput
-                label="Course Code"
-                placeholder="e.g. ITM 2104"
-                value={form.code}
-                onChange={(e) => setForm({ ...form, code: e.target.value })}
-              />
-              <GlassInput
-                label="Course Name"
-                placeholder="e.g. Machine Learning"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-              />
-              <div className="grid grid-cols-2 gap-4">
-                <GlassInput
-                  label="Total Lectures"
-                  type="number"
-                  min={1}
-                  placeholder="30"
-                  value={form.totalLectures}
-                  onChange={(e) => setForm({ ...form, totalLectures: e.target.value })}
-                />
-                <GlassInput
-                  label="Required %"
-                  type="number"
-                  min={1}
-                  max={99}
-                  placeholder="80"
-                  value={form.requiredPercent}
-                  onChange={(e) => setForm({ ...form, requiredPercent: e.target.value })}
-                />
-              </div>
-            </div>
-
-            {formError && (
-              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
-                {formError}
-              </p>
-            )}
-
-            <div className="flex justify-end gap-3 pt-1">
-              <GlassButton
-                variant="ghost"
-                size="md"
-                onClick={() => { setShowAddModal(false); setFormError(null); }}
-              >
-                Cancel
-              </GlassButton>
-              <GlassButton variant="primary" size="md" onClick={handleAddCourse} disabled={saving}>
-                {saving ? 'Saving…' : 'Add Module'}
-              </GlassButton>
-            </div>
-          </GlassPanel>
-        </div>
-      )}
+      {/* 5. Add / Edit Module Modal */}
+      <ModuleFormModal
+        open={showAddModal || Boolean(editingCourse)}
+        mode={editingCourse ? 'edit' : 'add'}
+        initial={editingCourse}
+        onClose={() => {
+          setShowAddModal(false);
+          setEditingCourse(null);
+        }}
+        onSubmit={handleSaveModule}
+        onDelete={editingCourse ? handleDeleteModule : undefined}
+      />
 
       {/* Settings Modal */}
       {showSettingsModal && (
@@ -562,12 +488,23 @@ function MainApp() {
   );
 }
 
-const CourseCard = memo(function CourseCard({ course, onSkip, onAttended, onGhost }: { course: CourseStats; onSkip: () => void; onAttended: () => void; onGhost: () => void }) {
+const CourseCard = memo(function CourseCard({ course, onEdit, onSkip, onAttended, onGhost }: { course: CourseStats; onEdit: () => void; onSkip: () => void; onAttended: () => void; onGhost: () => void }) {
   return (
     <GlassPanel className="p-5 flex flex-col justify-between border-white/15 bg-slate-900/40">
       <div className="flex justify-between items-start">
         <div>
-          <span className="text-xs font-mono text-slate-400">{course.code}</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-mono text-slate-400">{course.code}</span>
+            {course.isLab && <LabBadge />}
+            <button
+              type="button"
+              onClick={onEdit}
+              aria-label={`Edit ${course.code}`}
+              className="rounded-lg p-0.5 text-slate-500 hover:bg-white/10 hover:text-white transition-all"
+            >
+              <Pencil size={11} />
+            </button>
+          </div>
           <h4 className="text-md font-bold text-white mt-0.5">{course.name}</h4>
           <p className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
             {course.attendedCount} attended · {course.skippedCount} skipped

@@ -1,5 +1,6 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { GripVertical, Layers, Undo2 } from 'lucide-react';
+import { LabBadge } from '@/components/LabBadge';
 import type { CourseStats } from '@/lib/api';
 import { dragIdForCourse } from '@/lib/timetable';
 
@@ -83,7 +84,10 @@ function PaletteChip({ course }: { course: CourseStats }) {
         <GripVertical size={14} className="shrink-0 text-slate-500" />
       </span>
       <div className="min-w-0">
-        <span className="text-[10px] font-mono font-semibold text-indigo-300">{course.code}</span>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-mono font-semibold text-indigo-300">{course.code}</span>
+          {course.isLab && <LabBadge />}
+        </div>
         <p className="text-xs font-bold text-white truncate leading-tight">{course.name}</p>
       </div>
     </div>

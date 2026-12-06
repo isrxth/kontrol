@@ -5,6 +5,7 @@ export interface CourseRow {
   credits: number;
   total_lectures: number;
   required_ratio: number;
+  is_lab: boolean;
   created_at: string;
 }
 

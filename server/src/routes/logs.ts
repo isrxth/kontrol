@@ -103,9 +103,10 @@ router.post('/:id/logs', async (req, res, next) => {
 
 router.delete('/:id/logs', async (req, res, next) => {
   try {
-    const { logDate, status } = req.body as {
+    const { logDate, status, slotTime } = req.body as {
       logDate?: string;
       status?: string;
+      slotTime?: string;
     };
 
     if (!logDate || !DATE_PATTERN.test(logDate) || !isValidDateOnly(logDate)) {
@@ -117,13 +118,20 @@ router.delete('/:id/logs', async (req, res, next) => {
 
     const params: unknown[] = [req.params.id, logDate];
     let sql = `DELETE FROM attendance_logs WHERE course_id = $1 AND log_date = $2`;
+    if (slotTime !== undefined && slotTime !== null) {
+      if (typeof slotTime !== 'string' || !TIME_PATTERN.test(slotTime)) {
+        return res.status(400).json({ error: 'slotTime must be in HH:MM format' });
+      }
+      sql += ` AND slot_time = $${params.length + 1}`;
+      params.push(normalizeTime(slotTime));
+    }
     if (status && STATUSES.includes(status as LogStatus)) {
-      sql += ` AND status = $3`;
+      sql += ` AND status = $${params.length + 1}`;
       params.push(status);
     }
 
     const result = await query(sql, params);
-    res.json({ deleted: result.length, logDate, status: status ?? 'any' });
+    res.json({ deleted: result.length, logDate, status: status ?? 'any', slotTime: slotTime ?? null });
   } catch (err) {
     next(err);
   }
