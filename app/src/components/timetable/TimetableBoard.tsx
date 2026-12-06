@@ -8,7 +8,7 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core';
 import { useDndSensors } from '@/hooks/useDndSensors';
-import { ArrowLeftRight, RefreshCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import {
   GlassButton,
 } from '@/components/glassyui/glass-button';
@@ -25,7 +25,6 @@ import {
   parseDragId,
   unplacedCourses,
   type GridCell,
-  weekStartOf,
   dateForDay,
   formatDayHeader,
   formatWeekRange,
@@ -64,6 +63,7 @@ function useIsDesktop() {
 export function TimetableBoard({ timetable }: TimetableBoardProps) {
   const {
     courses, slots, swapMap, loading, error, actionError, clearActionError, busy,
+    weekStart, isCurrentWeek, goPrevWeek, goNextWeek, goToThisWeek,
     place, move, unassign, setVenue, toggleCancelled, toggleSwap, logForCell, refetch,
   } = timetable;
 
@@ -72,19 +72,17 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [venueEdit, setVenueEdit] = useState<{ slotId: string; code: string; venue: string } | null>(null);
 
-  // ── Week offset state ──────────────────────────────────────────────
-  const savedWeekOffset = typeof window !== 'undefined' ? getCached<number>(CACHE_KEYS.weekOffset) ?? 0 : 0;
-  const [weekOffset, setWeekOffset] = useState(savedWeekOffset);
+  // ── Week-scoped attendance / holiday state ──────────────────────────
   const [weekLogs, setWeekLogs] = useState<Map<string, LogStatus>>(new Map());
-  const savedHolidays = typeof window !== 'undefined' ? getCached<string[]>(CACHE_KEYS.holidays) ?? [] : [];
-  const [holidayDates, setHolidayDates] = useState<Set<string>>(new Set(savedHolidays));
+  const [holidayDates, setHolidayDates] = useState<Set<string>>(
+    () => new Set(getCached<string[]>(CACHE_KEYS.holidaysFor(weekStart)) ?? []),
+  );
   const [openSheet, setOpenSheet] = useState<{ cell: GridCell; date: string } | null>(null);
 
   const todayDow = dayOfWeekOf(new Date());
   const isSchoolDay = todayDow <= 5;
   const isDesktop = useIsDesktop();
 
-  const weekStart = weekStartOf(new Date(), weekOffset);
   const weekDates = DAY_LABELS.map((_label, i) => dateForDay(weekStart, i + 1));
   const startDate = weekDates[0];
   const endDate = weekDates[4];
@@ -93,6 +91,26 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
   const grid = useMemo(() => buildGrid(slots, swapMap), [slots, swapMap]);
   const paletteCourses = useMemo(() => unplacedCourses(courses, slots, swapMap), [courses, slots, swapMap]);
 
+  /**
+   * Modules actually running on a weekday this week (swap-aware), as
+   * `{ courseId, startTime }` pairs. Used for per-date cancellations so a
+   * holiday writes against the module in that period, not the base schedule.
+   */
+  const effectiveDayEntries = useCallback((dayOfWeek: number) => {
+    return grid
+      .map((row) => row.find((c) => c.dayOfWeek === dayOfWeek))
+      .filter((cell): cell is GridCell => Boolean(cell?.cell && !cell.cell.slot.isCancelled))
+      .map((cell) => ({ courseId: cell.cell!.course.id, startTime: cell.startTime }));
+  }, [grid]);
+
+  // Switching weeks starts from a clean sheet: the previous week's badges must
+  // never linger while the new week loads.
+  useEffect(() => {
+    setWeekLogs(new Map());
+    setOpenSheet(null);
+    setHolidayDates(new Set(getCached<string[]>(CACHE_KEYS.holidaysFor(weekStart)) ?? []));
+  }, [weekStart]);
+
   // ── Fetch logs for the visible week ─────────────────────────────────
   useEffect(() => {
     let cancelled = false;
@@ -100,21 +118,36 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     const run = async () => {
       try {
         const logMap = new Map<string, LogStatus>();
-        const holidaySet = new Set<string>(savedHolidays);
+        const cancelledByDate = new Map<string, Set<string>>();
 
         for (const course of courses) {
           try {
             const logs = await api.getLogs(course.id);
             for (const log of logs) {
               if (log.logDate < startDate || log.logDate > endDate) continue;
-              const key = `${log.courseId}|${log.logDate}|${log.slotTime ?? ''}`;
-              logMap.set(key, log.status);
-              if (log.status === 'CANCELLED') {
-                holidaySet.add(log.logDate);
+              logMap.set(`${log.courseId}|${log.logDate}|${log.slotTime ?? ''}`, log.status);
+              if (log.status === 'CANCELLED' && log.slotTime) {
+                const times = cancelledByDate.get(log.logDate) ?? new Set<string>();
+                times.add(log.slotTime);
+                cancelledByDate.set(log.logDate, times);
               }
             }
           } catch {
             // Individual course log fetch failure is non-fatal
+          }
+        }
+
+        // A day counts as a holiday only when every scheduled class that day is
+        // cancelled (not merely one cancelled period).
+        const holidaySet = new Set<string>();
+        const dates = DAY_LABELS.map((_label, i) => dateForDay(weekStart, i + 1));
+        for (const date of dates) {
+          const daySlots = slots.filter(
+            (s) => dateForDay(weekStart, s.dayOfWeek) === date && !s.isCancelled,
+          );
+          const cancelledTimes = cancelledByDate.get(date);
+          if (daySlots.length > 0 && cancelledTimes && daySlots.every((s) => cancelledTimes.has(s.startTime))) {
+            holidaySet.add(date);
           }
         }
 
@@ -129,16 +162,12 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
 
     void run();
     return () => { cancelled = true; };
-  }, [courses, startDate, endDate, savedHolidays]);
+  }, [courses, slots, weekStart, startDate, endDate]);
 
-  // ── Persist holiday state locally so it survives tab switches ───────
+  // ── Persist holiday state per week so it survives tab switches ──────
   useEffect(() => {
-    setCached(CACHE_KEYS.holidays, Array.from(holidayDates));
-  }, [holidayDates]);
-
-  useEffect(() => {
-    setCached(CACHE_KEYS.weekOffset, weekOffset);
-  }, [weekOffset]);
+    setCached(CACHE_KEYS.holidaysFor(weekStart), Array.from(holidayDates));
+  }, [holidayDates, weekStart]);
 
   // ── Derive per-cell log status from week logs ───────────────────────
   const cellLogStatus = useCallback((cell: GridCell): LogStatus | null => {
@@ -244,6 +273,44 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
   };
 
   // ── Handlers ────────────────────────────────────────────────────────
+  /**
+   * "Cancel class" is scoped to the date on screen: it writes a CANCELLED log
+   * for that period only, so future weeks keep the default schedule. A slot
+   * cancelled on the base schedule is restored on the base schedule instead.
+   */
+  const toggleCellCancelled = useCallback(async (cell: GridCell) => {
+    if (!cell.cell) return;
+
+    if (cell.cell.slot.isCancelled) {
+      void toggleCancelled(cell.cell.slot.id, false);
+      return;
+    }
+
+    const cellDate = dateForDay(weekStart, cell.dayOfWeek);
+    const courseId = cell.cell.course.id;
+    const key = `${courseId}|${cellDate}|${cell.startTime}`;
+    const wasCancelled = weekLogs.get(key) === 'CANCELLED';
+    const previous = new Map(weekLogs);
+    const next = new Map(weekLogs);
+    if (wasCancelled) next.delete(key);
+    else next.set(key, 'CANCELLED');
+    setWeekLogs(next);
+
+    try {
+      if (wasCancelled) {
+        await api.deleteLog(courseId, cellDate, 'CANCELLED', cell.startTime);
+      } else {
+        await api.logAttendance(courseId, 'CANCELLED', undefined, {
+          logDate: cellDate,
+          slotTime: cell.startTime,
+        });
+      }
+      void hapticAction();
+    } catch {
+      setWeekLogs(previous);
+    }
+  }, [weekLogs, weekStart, toggleCancelled]);
+
   const handlers = {
     onLog: (cell: GridCell, status: LogStatus) => {
       const course = cell.cell?.course;
@@ -254,7 +321,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
       }
     },
     onToggleCancelClass: (cell: GridCell) => {
-      if (cell.cell) void toggleCancelled(cell.cell.slot.id, !cell.cell.slot.isCancelled);
+      void toggleCellCancelled(cell);
     },
     onEditVenue: (cell: GridCell) => {
       if (cell.cell) {
@@ -277,24 +344,23 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
 
   // ── Holiday actions ─────────────────────────────────────────────────
   const markHoliday = useCallback(async (dayOfWeek: number, date: string) => {
-    const daySlots = slots.filter((s) => s.dayOfWeek === dayOfWeek && !s.isCancelled);
-    if (daySlots.length === 0) return;
+    const entries = effectiveDayEntries(dayOfWeek);
+    if (entries.length === 0) return;
 
     const prevWeekLogs = new Map(weekLogs);
     const prevHolidayDates = new Set(holidayDates);
 
     // Optimistically add holiday logs
-    for (const slot of daySlots) {
-      const key = `${slot.courseId}|${date}|${slot.startTime}`;
-      weekLogs.set(key, 'CANCELLED');
+    for (const entry of entries) {
+      weekLogs.set(`${entry.courseId}|${date}|${entry.startTime}`, 'CANCELLED');
     }
     setWeekLogs(new Map(weekLogs));
     setHolidayDates(new Set([...holidayDates, date]));
 
     let serverError = false;
-    await Promise.all(daySlots.map(async (slot) => {
+    await Promise.all(entries.map(async (entry) => {
       try {
-        await api.logAttendance(slot.courseId, 'CANCELLED', undefined, { logDate: date, slotTime: slot.startTime });
+        await api.logAttendance(entry.courseId, 'CANCELLED', undefined, { logDate: date, slotTime: entry.startTime });
       } catch {
         serverError = true;
       }
@@ -306,29 +372,26 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     } else {
       void hapticAction();
     }
-  }, [slots, weekLogs, holidayDates]);
+  }, [effectiveDayEntries, weekLogs, holidayDates]);
 
   const undoHoliday = useCallback(async (date: string) => {
-    const daySlots = slots.filter((s) => {
-      const cellDate = dateForDay(weekStart, s.dayOfWeek);
-      return cellDate === date && !s.isCancelled;
-    });
+    const dayOfWeek = [1, 2, 3, 4, 5].find((d) => dateForDay(weekStart, d) === date);
+    const entries = dayOfWeek ? effectiveDayEntries(dayOfWeek) : [];
 
     const prevWeekLogs = new Map(weekLogs);
     const prevHolidayDates = new Set(holidayDates);
 
     // Optimistically remove
-    for (const slot of daySlots) {
-      const key = `${slot.courseId}|${date}|${slot.startTime}`;
-      weekLogs.delete(key);
+    for (const entry of entries) {
+      weekLogs.delete(`${entry.courseId}|${date}|${entry.startTime}`);
     }
     setWeekLogs(new Map(weekLogs));
     setHolidayDates(new Set([...holidayDates].filter((d) => d !== date)));
 
     let serverError = false;
-    await Promise.all(daySlots.map(async (slot) => {
+    await Promise.all(entries.map(async (entry) => {
       try {
-        await api.deleteLog(slot.courseId, date, 'CANCELLED');
+        await api.deleteLog(entry.courseId, date, 'CANCELLED', entry.startTime);
       } catch {
         serverError = true;
       }
@@ -340,7 +403,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     } else {
       void hapticAction();
     }
-  }, [slots, weekStart, holidayDates, dateForDay]);
+  }, [effectiveDayEntries, weekStart, weekLogs, holidayDates]);
 
   // ── Slot action sheet ───────────────────────────────────────────────
   const renderSlotSheet = () => {
@@ -349,6 +412,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     const course = cell.cell!.course;
     const slot = cell.cell!.slot;
     const cancelled = slot.isCancelled;
+    const isDateHoliday = holidayDates.has(date);
     const currentStatus = cellLogStatus(cell);
 
     return (
@@ -404,13 +468,14 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
               variant="ghost"
               size="sm"
               onClick={() => {
-                void markHoliday(cell.dayOfWeek, date);
+                if (isDateHoliday) void undoHoliday(date);
+                else void markHoliday(cell.dayOfWeek, date);
                 setOpenSheet(null);
               }}
-              className={`text-amber-400 border-amber-500/20 hover:bg-amber-500/10 ${cancelled ? 'opacity-50' : ''}`}
+              className="text-amber-400 border-amber-500/20 hover:bg-amber-500/10"
               disabled={cancelled}
             >
-              {cancelled ? 'Holiday (on)' : 'Holiday'}
+              {cancelled ? 'Holiday (base)' : isDateHoliday ? 'Undo Holiday' : 'Holiday'}
             </GlassButton>
             <GlassButton
               variant="ghost"
@@ -425,19 +490,6 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
               Clear Log
             </GlassButton>
           </div>
-
-          {cancelled && (
-            <div className="pt-2 border-t border-white/10">
-              <GlassButton
-                variant="ghost"
-                size="sm"
-                onClick={() => { void undoHoliday(date); setOpenSheet(null); }}
-                className="w-full text-rose-400 border-rose-500/20 hover:bg-rose-500/10"
-              >
-                Undo Holiday for this date
-              </GlassButton>
-            </div>
-          )}
         </div>
       </GlassSheet>
     );
@@ -453,7 +505,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     setWeekLogs(new Map(weekLogs));
 
     try {
-      await api.deleteLog(cell.cell.course.id, cellDate, 'CANCELLED');
+      await api.deleteLog(cell.cell.course.id, cellDate, undefined, cell.startTime);
       void hapticAction();
     } catch {
       setWeekLogs(prevWeekLogs);
@@ -481,24 +533,36 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
       <div className="space-y-4">
         {/* Week banner */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <button
-              type="button"
-              onClick={() => setWeekOffset((o) => o - 1)}
-              className="rounded-lg p-1.5 text-indigo-300 hover:bg-white/10 transition-all"
-              disabled={weekOffset <= 0}
-            >
-              <ArrowLeftRight size={13} />
-            </button>
-            <span className="font-semibold text-slate-200">{weekRangeLabel}</span>
-            <button
-              type="button"
-              onClick={() => setWeekOffset((o) => o + 1)}
-              className="rounded-lg p-1.5 text-indigo-300 hover:bg-white/10 transition-all"
-            >
-              <ArrowLeftRight size={13} className="rotate-180" />
-            </button>
-            <span className="ml-3 text-xs text-slate-500">· swaps apply to this week only</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] p-0.5">
+              <button
+                type="button"
+                onClick={goPrevWeek}
+                aria-label="Previous week"
+                className="rounded-lg p-1.5 text-indigo-300 hover:bg-white/10 transition-all"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <span className="px-1 font-semibold text-slate-200">{weekRangeLabel}</span>
+              <button
+                type="button"
+                onClick={goNextWeek}
+                aria-label="Next week"
+                className="rounded-lg p-1.5 text-indigo-300 hover:bg-white/10 transition-all"
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+            {!isCurrentWeek && (
+              <button
+                type="button"
+                onClick={goToThisWeek}
+                className="rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1.5 font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-all"
+              >
+                This week
+              </button>
+            )}
+            <span className="text-xs text-slate-500">· swaps &amp; cancellations apply to this week only</span>
           </div>
           <button
             type="button"

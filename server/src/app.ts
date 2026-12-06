@@ -10,6 +10,7 @@ import activitiesRouter from './routes/activities.js';
 import { requireAuth } from './auth.js';
 import { pool } from './db.js';
 import { query } from './db.js';
+import { ensureSchema } from './schema.js';
 
 export const app = express();
 
@@ -22,6 +23,16 @@ app.use(
 
 app.use(cookieParser());
 app.use(express.json());
+
+// Additive, idempotent column bootstrap (memoised per instance).
+app.use(async (_req, _res, next) => {
+  try {
+    await ensureSchema();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 app.get(['/api', '/api/health'], async (_req, res, next) => {
   try {

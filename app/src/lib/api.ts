@@ -15,6 +15,7 @@ export interface CourseStats {
   credits: number;
   totalLectures: number;
   requiredRatio: number;
+  isLab: boolean;
   attendedCount: number;
   ghostCount: number;
   skippedCount: number;
@@ -32,6 +33,7 @@ export interface Course {
   credits: number;
   totalLectures: number;
   requiredRatio: number;
+  isLab: boolean;
   createdAt: string;
 }
 
@@ -90,7 +92,10 @@ export interface NewCourseInput {
   totalLectures: number;
   requiredRatio?: number;
   credits?: number;
+  isLab?: boolean;
 }
+
+export type UpdateCourseInput = Partial<NewCourseInput>;
 
 export type LogStatus = 'ATTENDED' | 'SKIPPED' | 'CANCELLED' | 'GHOST';
 
@@ -209,6 +214,10 @@ function getCacheKeyForPath(path: string): string | null {
   if (path === '/courses/stats') return CACHE_KEYS.courses;
   if (path === '/timetable') return CACHE_KEYS.timetable;
   if (path === '/timetable/swaps') return CACHE_KEYS.swaps;
+  if (path.startsWith('/timetable/swaps?week=')) {
+    const week = decodeURIComponent(path.slice('/timetable/swaps?week='.length));
+    return CACHE_KEYS.swapsFor(week);
+  }
   if (path === '/timetable/today') return CACHE_KEYS.today;
   if (path === '/projects') return CACHE_KEYS.projects;
   if (path === '/activities') return CACHE_KEYS.activities;
@@ -297,6 +306,12 @@ export const api = {
   createCourse: (input: NewCourseInput) =>
     request<Course>('/courses', { method: 'POST', body: JSON.stringify(input) }),
 
+  updateCourse: (id: string, input: UpdateCourseInput) =>
+    request<Course>(`/courses/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+
+  deleteCourse: (id: string) =>
+    request<void>(`/courses/${id}`, { method: 'DELETE' }),
+
   getLogs: (courseId: string) => request<AttendanceLog[]>(`/courses/${courseId}/logs`),
 
   logAttendance: (courseId: string, status: LogStatus, reason?: string, options?: { logDate?: string; slotTime?: string }) =>
@@ -305,10 +320,10 @@ export const api = {
       body: JSON.stringify({ status, reason, logDate: options?.logDate ?? todayLocal(), slotTime: options?.slotTime }),
     }),
 
-  deleteLog: (courseId: string, logDate: string, status?: string) =>
+  deleteLog: (courseId: string, logDate: string, status?: string, slotTime?: string) =>
     request<void>(`/courses/${courseId}/logs`, {
       method: 'DELETE',
-      body: JSON.stringify({ logDate, status }),
+      body: JSON.stringify({ logDate, status, slotTime }),
     }),
 
   getTimetable: () => request<TimetableSlot[]>('/timetable'),

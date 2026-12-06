@@ -8,7 +8,7 @@ import {
   type TimetableSwap,
   type TodaySlot,
 } from '@/lib/api';
-import { buildSwapMap } from '@/lib/timetable';
+import { buildSwapMap, mondayOf, shiftWeek } from '@/lib/timetable';
 import { CACHE_KEYS, getCached, setCached } from '@/lib/offline-store';
 
 export interface UseTimetableOptions {
@@ -17,11 +17,14 @@ export interface UseTimetableOptions {
 }
 
 export function useTimetable(courses: CourseStats[], options: UseTimetableOptions = {}) {
+  const [weekStart, setWeekStart] = useState(() => mondayOf(new Date()));
   const [slots, setSlots] = useState<TimetableSlot[]>(
     () => getCached<TimetableSlot[]>(CACHE_KEYS.timetable) ?? []
   );
   const [swaps, setSwaps] = useState<TimetableSwap[]>(
-    () => getCached<TimetableSwap[]>(CACHE_KEYS.swaps) ?? []
+    () => getCached<TimetableSwap[]>(CACHE_KEYS.swapsFor(mondayOf(new Date())))
+      ?? getCached<TimetableSwap[]>(CACHE_KEYS.swaps)
+      ?? []
   );
   const [today, setToday] = useState<TodaySlot[]>(
     () => getCached<TodaySlot[]>(CACHE_KEYS.today) ?? []
@@ -36,13 +39,13 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
   const refetch = useCallback(async () => {
     const [slotData, swapData, todayData] = await Promise.all([
       api.getTimetable(),
-      api.getSwaps(),
+      api.getSwaps(weekStart),
       api.getToday(),
     ]);
     setSlots(slotData);
     setSwaps(swapData);
     setToday(todayData);
-  }, []);
+  }, [weekStart]);
 
   useEffect(() => {
     let cancelled = false;
@@ -51,7 +54,7 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
       try {
         const [slotData, swapData, todayData] = await Promise.all([
           api.getTimetable(),
-          api.getSwaps(),
+          api.getSwaps(weekStart),
           api.getToday(),
         ]);
         if (cancelled) return;
@@ -70,7 +73,32 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
     return () => {
       cancelled = true;
     };
+  }, [weekStart]);
+
+  /**
+   * Switch the visible week. The new week starts from its cached swaps (or an
+   * empty/default schedule) so the previous week's swaps never bleed through
+   * while the fetch is in flight.
+   */
+  const changeWeek = useCallback((next: string) => {
+    setWeekStart(next);
+    setSwaps(getCached<TimetableSwap[]>(CACHE_KEYS.swapsFor(next)) ?? []);
   }, []);
+
+  const goPrevWeek = useCallback(
+    () => changeWeek(shiftWeek(weekStart, -1)),
+    [changeWeek, weekStart],
+  );
+
+  const goNextWeek = useCallback(
+    () => changeWeek(shiftWeek(weekStart, 1)),
+    [changeWeek, weekStart],
+  );
+
+  const goToThisWeek = useCallback(
+    () => changeWeek(mondayOf(new Date())),
+    [changeWeek],
+  );
 
   /**
    * Optimistic mutation helper. Applies `mutator` to state + localStorage
@@ -102,7 +130,7 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
         setSwaps(prevSwaps);
         for (const key of cacheKeys) {
           if (key === CACHE_KEYS.timetable) setCached(key, prevSlots);
-          if (key === CACHE_KEYS.swaps) setCached(key, prevSwaps);
+          else if (key.startsWith('kontrol_cache_swaps')) setCached(key, prevSwaps);
         }
         setActionError(err instanceof Error ? err.message : 'Action failed');
       } finally {
@@ -201,19 +229,20 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
           const nextSwaps = swaps.filter((s) => s.id !== swap.id);
           setSwaps(nextSwaps);
           setCached(CACHE_KEYS.swaps, nextSwaps);
+          setCached(CACHE_KEYS.swapsFor(weekStart), nextSwaps);
         }
       };
 
       void runOptimistic(
         mutator,
         async () => {
-          if (swap) await api.toggleSwap(swap.slotAId, swap.slotBId);
+          if (swap) await api.toggleSwap(swap.slotAId, swap.slotBId, weekStart);
           await api.removeSlot(slotId);
         },
-        [CACHE_KEYS.timetable, CACHE_KEYS.swaps]
+        [CACHE_KEYS.timetable, CACHE_KEYS.swaps, CACHE_KEYS.swapsFor(weekStart)]
       );
     },
-    [slots, swaps, runOptimistic]
+    [slots, swaps, weekStart, runOptimistic]
   );
 
   const setVenue = useCallback(
@@ -261,33 +290,53 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
         const existing = swaps.find(
           (s) => (s.slotAId === slotAId && s.slotBId === slotBId) || (s.slotAId === slotBId && s.slotBId === slotAId)
         );
+        let next: TimetableSwap[];
         if (existing) {
-          setSwaps(swaps.filter((s) => s.id !== existing.id));
+          next = swaps.filter((s) => s.id !== existing.id);
         } else {
           const tempId = `opt_swap_${Date.now()}`;
-          setSwaps([
+          // Populate the fake swap from the real slots so the grid can resolve
+          // the exchanged modules immediately, before the server round-trip.
+          const slotA = slots.find((s) => s.id === slotAId);
+          const slotB = slots.find((s) => s.id === slotBId);
+          next = [
             ...swaps,
             {
               id: tempId,
-              weekStart: '',
+              weekStart,
               slotAId,
               slotBId,
               createdAt: '',
-              a: { slotId: slotAId, courseId: '', dayOfWeek: 1, startTime: '', code: '', name: '' },
-              b: { slotId: slotBId, courseId: '', dayOfWeek: 1, startTime: '', code: '', name: '' },
+              a: {
+                slotId: slotAId,
+                courseId: slotA?.courseId ?? '',
+                dayOfWeek: slotA?.dayOfWeek ?? 1,
+                startTime: slotA?.startTime ?? '',
+                code: slotA?.course.code ?? '',
+                name: slotA?.course.name ?? '',
+              },
+              b: {
+                slotId: slotBId,
+                courseId: slotB?.courseId ?? '',
+                dayOfWeek: slotB?.dayOfWeek ?? 1,
+                startTime: slotB?.startTime ?? '',
+                code: slotB?.course.code ?? '',
+                name: slotB?.course.name ?? '',
+              },
             },
-          ]);
+          ];
         }
-        setCached(CACHE_KEYS.swaps, [...swaps]);
+        setSwaps(next);
+        setCached(CACHE_KEYS.swapsFor(weekStart), next);
       };
 
       void runOptimistic(
         mutator,
-        () => api.toggleSwap(slotAId, slotBId),
-        [CACHE_KEYS.swaps]
+        () => api.toggleSwap(slotAId, slotBId, weekStart),
+        [CACHE_KEYS.swapsFor(weekStart)]
       );
     },
-    [swaps, runOptimistic]
+    [slots, swaps, weekStart, runOptimistic]
   );
 
   /** Logs attendance for the module effectively running a period this week. */
@@ -308,6 +357,11 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
     slots,
     swaps,
     today,
+    weekStart,
+    isCurrentWeek: weekStart === mondayOf(new Date()),
+    goPrevWeek,
+    goNextWeek,
+    goToThisWeek,
     swapMap: buildSwapMap(swaps),
     loading,
     error,

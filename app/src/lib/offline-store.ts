@@ -5,11 +5,12 @@ export const CACHE_KEYS = {
   courses: 'kontrol_cache_courses',
   timetable: 'kontrol_cache_timetable',
   swaps: 'kontrol_cache_swaps',
+  swapsFor: (weekStart: string) => `kontrol_cache_swaps_${weekStart}`,
   today: 'kontrol_cache_today',
   projects: 'kontrol_cache_projects',
   activities: 'kontrol_cache_activities',
   holidays: 'kontrol_cache_holidays',
-  weekOffset: 'kontrol_cache_week_offset',
+  holidaysFor: (weekStart: string) => `kontrol_cache_holidays_${weekStart}`,
 } as const;
 
 export const OUTBOX_KEY = 'kontrol_offline_outbox';

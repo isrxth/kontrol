@@ -1,11 +1,8 @@
 import { useState, useEffect, lazy, Suspense } from 'react';
-import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
 import { ReactiveBackground } from '@/components/ui/ReactiveBackground';
-import { GlassInput } from '@/components/glassyui/glass-input';
-import { GlassButton } from '@/components/glassyui/glass-button';
 import { GlassPanel } from '@/components/glassyui/glass-panel';
 import { DashboardMobileSkeleton } from '@/components/ui/GlassySkeleton';
+import { ModuleFormModal } from '@/components/ModuleFormModal';
 import { syncAllNotifications } from '@/lib/notifications';
 
 const TimetableBoard = lazy(() =>
@@ -26,7 +23,7 @@ import { NextLectureBanner } from './NextLectureBanner';
 import { UpNextList } from './UpNextList';
 import { MobileDock } from './MobileDock';
 
-import type { CourseStats, TodaySlot, LogStatus } from '@/lib/api';
+import type { CourseStats, TodaySlot, LogStatus, NewCourseInput, UpdateCourseInput } from '@/lib/api';
 import type { TimetableController } from '@/hooks/useTimetable';
 import type { ProjectsController } from '@/hooks/useProjects';
 import type { ActivitiesController } from '@/hooks/useActivities';
@@ -39,7 +36,9 @@ interface MobileShellProps {
   projectsCtrl: ProjectsController;
   activitiesCtrl: ActivitiesController;
   logAttendance: (courseId: string, status: LogStatus, reason?: string) => Promise<void>;
-  addCourse: (input: { code: string; name: string; totalLectures: number; requiredRatio: number }) => Promise<void>;
+  addCourse: (input: NewCourseInput) => Promise<void>;
+  updateCourse: (id: string, input: UpdateCourseInput) => Promise<void>;
+  deleteCourse: (id: string) => Promise<void>;
 }
 
 function nextLectureSlot(today: TodaySlot[]): TodaySlot | null {
@@ -62,50 +61,34 @@ export function MobileShell({
   activitiesCtrl,
   logAttendance,
   addCourse,
+  updateCourse,
+  deleteCourse,
 }: MobileShellProps) {
   const [activeTab, setActiveTab] = useState('overview');
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const selectedCourse = courses.find((c) => c.id === selectedCourseId) ?? courses[0] ?? null;
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingCourse, setEditingCourse] = useState<CourseStats | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (courses.length > 0) {
       void syncAllNotifications(courses, timetable.slots, activitiesCtrl.activities, new Set());
     }
   }, [courses, timetable.slots, activitiesCtrl.activities]);
-  const [form, setForm] = useState({ code: '', name: '', totalLectures: '', requiredPercent: '80' });
-  const [formError, setFormError] = useState<string | null>(null);
 
   const nextLecture = nextLectureSlot(timetable.today);
 
-  const handleAddCourse = async () => {
-    setFormError(null);
-    if (!form.code.trim() || !form.name.trim()) {
-      setFormError('Code and name are required.');
-      return;
-    }
-    const totalLectures = Number(form.totalLectures);
-    if (!Number.isInteger(totalLectures) || totalLectures < 1) {
-      setFormError('Total lectures must be a positive whole number.');
-      return;
-    }
-    const ratio = Number(form.requiredPercent) / 100;
-    if (Number.isNaN(ratio) || ratio <= 0 || ratio >= 1) {
-      setFormError('Requirement must be between 1% and 99%.');
-      return;
-    }
-    try {
-      setSaving(true);
-      await addCourse({ code: form.code.trim(), name: form.name.trim(), totalLectures, requiredRatio: ratio });
-      setForm({ code: '', name: '', totalLectures: '', requiredPercent: '80' });
-      setShowAddModal(false);
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to add module.');
-    } finally {
-      setSaving(false);
-    }
+  const handleSaveModule = async (input: NewCourseInput) => {
+    if (editingCourse) await updateCourse(editingCourse.id, input);
+    else await addCourse(input);
+    await timetable.refetch();
+  };
+
+  const handleDeleteModule = async (id: string) => {
+    await deleteCourse(id);
+    await timetable.refetch();
+    if (selectedCourseId === id) setSelectedCourseId(null);
   };
 
   return (
@@ -175,6 +158,7 @@ export function MobileShell({
                       selectedCourseId={selectedCourse?.id}
                       onAddModule={() => setShowAddModal(true)}
                       onSelectCourse={(c) => setSelectedCourseId(c.id)}
+                      onEditCourse={(c) => setEditingCourse(c)}
                     />
                   )}
                 </div>
@@ -238,91 +222,18 @@ export function MobileShell({
       {/* Floating dock */}
       <MobileDock activeTab={activeTab} setActiveTab={setActiveTab} />
 
-      {/* Add Module bottom sheet */}
-      {showAddModal && createPortal(
-        <div
-          className="fixed inset-0 z-[200] flex flex-col justify-end bg-black/75 backdrop-blur-sm overflow-y-auto overscroll-contain"
-          onClick={() => { setShowAddModal(false); setFormError(null); }}
-        >
-          <div
-            className="w-full max-h-[85dvh] flex flex-col bg-slate-900/98 rounded-t-[28px] border-t border-x border-white/15 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="p-5 pb-3 shrink-0 border-b border-white/[0.06]">
-              <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-2.5" />
-              <div className="flex justify-between items-center">
-                <div>
-                  <h3 className="text-lg font-bold text-white">Add Module</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">Track attendance risk for a new course</p>
-                </div>
-                <button
-                  onClick={() => { setShowAddModal(false); setFormError(null); }}
-                  className="p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-xl transition-all"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </div>
-
-            {/* Scrollable form body */}
-            <div className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-3">
-              <GlassInput
-                label="Course Code"
-                placeholder="e.g. ITM 2104"
-                value={form.code}
-                onChange={(e) => setForm({ ...form, code: e.target.value })}
-              />
-              <GlassInput
-                label="Course Name"
-                placeholder="e.g. Machine Learning"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-              />
-              <div className="grid grid-cols-2 gap-3">
-                <GlassInput
-                  label="Total Lectures"
-                  type="number"
-                  min={1}
-                  placeholder="30"
-                  value={form.totalLectures}
-                  onChange={(e) => setForm({ ...form, totalLectures: e.target.value })}
-                />
-                <GlassInput
-                  label="Required %"
-                  type="number"
-                  min={1}
-                  max={99}
-                  placeholder="80"
-                  value={form.requiredPercent}
-                  onChange={(e) => setForm({ ...form, requiredPercent: e.target.value })}
-                />
-              </div>
-              {formError && (
-                <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
-                  {formError}
-                </p>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="p-4 shrink-0 border-t border-white/[0.08] bg-slate-900/98 pb-[calc(var(--sab,env(safe-area-inset-bottom,0px))+16px)] flex gap-3">
-              <GlassButton
-                variant="ghost"
-                size="md"
-                onClick={() => { setShowAddModal(false); setFormError(null); }}
-                className="flex-1"
-              >
-                Cancel
-              </GlassButton>
-              <GlassButton variant="primary" size="md" onClick={handleAddCourse} disabled={saving} className="flex-1">
-                {saving ? 'Saving…' : 'Add Module'}
-              </GlassButton>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+      {/* Add / Edit Module sheet */}
+      <ModuleFormModal
+        open={showAddModal || Boolean(editingCourse)}
+        mode={editingCourse ? 'edit' : 'add'}
+        initial={editingCourse}
+        onClose={() => {
+          setShowAddModal(false);
+          setEditingCourse(null);
+        }}
+        onSubmit={handleSaveModule}
+        onDelete={editingCourse ? handleDeleteModule : undefined}
+      />
 
       {/* Settings Modal */}
       {showSettingsModal && (

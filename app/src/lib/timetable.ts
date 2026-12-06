@@ -163,6 +163,14 @@ export function weekStartOf(date: Date, offset: number): string {
   return toDateOnly(d);
 }
 
+/** Move a Monday (YYYY-MM-DD) by `delta` weeks. */
+export function shiftWeek(weekStart: string, delta: number): string {
+  const d = parseDateOnly(weekStart);
+  if (!d) return weekStart;
+  d.setDate(d.getDate() + delta * 7);
+  return toDateOnly(d);
+}
+
 /** Calendar date (YYYY-MM-DD) for a given ISO dayOfWeek (1=Mon..5=Fri) within a week starting on `weekStart`. */
 export function dateForDay(weekStart: string, dayOfWeek: number): string {
   const d = parseDateOnly(weekStart);
