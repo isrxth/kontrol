@@ -1,6 +1,7 @@
 import { Router, json } from 'express';
 import { pool, query } from '../db.js';
 import { calculateRisk, type CourseRow, type CourseStatsRow } from '../types.js';
+import { removeCourseFromWeekSchedules } from '../week-schedule.js';
 
 const router = Router();
 router.use(json());
@@ -212,13 +213,8 @@ router.delete('/:id', async (req, res, next) => {
     // Remove everything that references the module before deleting it, so a
     // schema without ON DELETE CASCADE cannot leave the delete half-applied.
     await client.query('DELETE FROM attendance_logs WHERE course_id = $1', [req.params.id]);
-    await client.query(
-      `DELETE FROM timetable_swaps
-       WHERE slot_a IN (SELECT id FROM timetable_slots WHERE course_id = $1)
-          OR slot_b IN (SELECT id FROM timetable_slots WHERE course_id = $1)`,
-      [req.params.id],
-    );
     await client.query('DELETE FROM timetable_slots WHERE course_id = $1', [req.params.id]);
+    await removeCourseFromWeekSchedules(client, req.params.id);
     await client.query('UPDATE projects SET course_id = NULL WHERE course_id = $1', [req.params.id]);
     await client.query('UPDATE activities SET course_id = NULL WHERE course_id = $1', [req.params.id]);
     await client.query('DELETE FROM courses WHERE id = $1', [req.params.id]);

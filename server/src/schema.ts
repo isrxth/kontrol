@@ -11,6 +11,16 @@ async function runBootstrap(): Promise<void> {
     `ALTER TABLE courses
        ADD COLUMN IF NOT EXISTS is_lab BOOLEAN NOT NULL DEFAULT FALSE`,
   );
+
+  // Per-week schedule snapshots. Editing a week writes here, so the default
+  // template (timetable_slots) and every other week stay untouched.
+  await query(
+    `CREATE TABLE IF NOT EXISTS timetable_week_schedules (
+       week_start DATE PRIMARY KEY,
+       entries JSONB NOT NULL DEFAULT '[]'::jsonb,
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+  );
 }
 
 export function ensureSchema(): Promise<void> {

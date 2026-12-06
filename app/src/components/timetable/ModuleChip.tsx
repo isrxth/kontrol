@@ -9,14 +9,16 @@ interface ModuleChipProps {
   isCancelled: boolean;
   logStatus: LogStatus | null;
   showLogBadge?: boolean;
+  locked?: boolean;
   onOpenMenu: () => void;
   menuOpen: boolean;
 }
 
 /** Draggable module card sitting inside a slot cell. */
-export function ModuleChip({ slot, course, isCancelled, logStatus, showLogBadge = false, onOpenMenu, menuOpen }: ModuleChipProps) {
+export function ModuleChip({ slot, course, isCancelled, logStatus, showLogBadge = false, locked = false, onOpenMenu, menuOpen }: ModuleChipProps) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: dragIdForSlot(slot, course),
+    disabled: locked,
   });
 
   return (
@@ -25,9 +27,9 @@ export function ModuleChip({ slot, course, isCancelled, logStatus, showLogBadge 
       {...listeners}
       {...attributes}
       onContextMenu={(e) => e.preventDefault()}
-      className={`draggable-item relative h-full rounded-2xl border p-3 pr-9 text-left transition-all cursor-grab active:cursor-grabbing select-none outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
-        isDragging ? 'opacity-30' : ''
-      } ${
+      className={`draggable-item relative h-full rounded-2xl border p-3 pr-9 text-left transition-all select-none outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
+        locked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+      } ${isDragging ? 'opacity-30' : ''} ${
         isCancelled
           ? 'border-rose-500/30 bg-rose-950/40'
           : 'border-white/15 bg-slate-900/70 hover:bg-slate-800/60'

@@ -8,7 +8,7 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core';
 import { useDndSensors } from '@/hooks/useDndSensors';
-import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Layers, RefreshCw, Undo2 } from 'lucide-react';
 import {
   GlassButton,
 } from '@/components/glassyui/glass-button';
@@ -29,6 +29,7 @@ import {
   formatDayHeader,
   formatWeekRange,
   formatDayFull,
+  todayLocal,
 } from '@/lib/timetable';
 import { CACHE_KEYS, getCached, setCached } from '@/lib/offline-store';
 import { hapticAction, hapticWarning } from '@/lib/haptics';
@@ -62,9 +63,10 @@ function useIsDesktop() {
 
 export function TimetableBoard({ timetable }: TimetableBoardProps) {
   const {
-    courses, slots, swapMap, loading, error, actionError, clearActionError, busy,
-    weekStart, isCurrentWeek, goPrevWeek, goNextWeek, goToThisWeek,
-    place, move, unassign, setVenue, toggleCancelled, toggleSwap, logForCell, refetch,
+    courses, slots, loading, error, actionError, clearActionError, busy,
+    weekStart, isCurrentWeek, isPastWeek, isDefaultMode, isDefaultSchedule, canEditSchedule,
+    goPrevWeek, goNextWeek, goToThisWeek, toggleDefaultMode, resetWeek,
+    place, move, unassign, setVenue, toggleCancelled, swap, logForCell, refetch,
   } = timetable;
 
   const sensors = useDndSensors();
@@ -80,6 +82,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
   const [openSheet, setOpenSheet] = useState<{ cell: GridCell; date: string } | null>(null);
 
   const todayDow = dayOfWeekOf(new Date());
+  const todayDate = todayLocal();
   const isSchoolDay = todayDow <= 5;
   const isDesktop = useIsDesktop();
 
@@ -88,13 +91,13 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
   const endDate = weekDates[4];
   const weekRangeLabel = formatWeekRange(startDate, endDate);
 
-  const grid = useMemo(() => buildGrid(slots, swapMap), [slots, swapMap]);
-  const paletteCourses = useMemo(() => unplacedCourses(courses, slots, swapMap), [courses, slots, swapMap]);
+  const grid = useMemo(() => buildGrid(slots), [slots]);
+  const paletteCourses = useMemo(() => unplacedCourses(courses, slots), [courses, slots]);
 
   /**
-   * Modules actually running on a weekday this week (swap-aware), as
+   * Modules actually running on a weekday this week, as
    * `{ courseId, startTime }` pairs. Used for per-date cancellations so a
-   * holiday writes against the module in that period, not the base schedule.
+   * holiday writes against the module in that period.
    */
   const effectiveDayEntries = useCallback((dayOfWeek: number) => {
     return grid
@@ -203,6 +206,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     grid[slotIndex - 1]?.find((c) => c.dayOfWeek === dayOfWeek) ?? null;
 
   const handleDragStart = (event: DragStartEvent) => {
+    if (!canEditSchedule) return;
     const payload = parseDragId(String(event.active.id));
     if (!payload) return;
     if (payload.kind === 'course') {
@@ -216,9 +220,10 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     }
   };
 
-  const handleDragEnd = async (event: DragEndEvent) => {
+  const handleDragEnd = (event: DragEndEvent) => {
     setDragPreview(null);
     setOpenMenu(null);
+    if (!canEditSchedule) return;
 
     const active = parseDragId(String(event.active.id));
     const overId = event.over?.id ? String(event.over.id) : null;
@@ -235,41 +240,20 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     if (!targetCell) return;
 
     if (active.kind === 'course') {
-      const occupant = targetCell.slot;
-      if (!occupant) {
-        void place(active.courseId, target.dayOfWeek, target.slotIndex);
-      } else if (occupant.courseId === active.courseId || targetCell.cell?.course.id === active.courseId) {
-        return;
-      } else {
-        await unassign(occupant.id);
-        void place(active.courseId, target.dayOfWeek, target.slotIndex);
-      }
+      // place() replaces an occupant, so dropping onto a taken slot just works.
+      void place(active.courseId, target.dayOfWeek, target.slotIndex);
       return;
     }
 
-    const sourceCell = grid.flat().find((c) => c.slot?.id === active.slotId) ?? null;
-    if (!sourceCell) return;
+    const sourceCell = grid.flat().find((c) => c.slot?.id === active.slotId);
+    if (!sourceCell?.slot) return;
     if (sourceCell.dayOfWeek === target.dayOfWeek && sourceCell.slotIndex === target.slotIndex) return;
 
-    const draggedCell = sourceCell.cell!;
-    const draggedBaseSlotId = draggedCell.baseSlotId;
-
     if (!targetCell.slot) {
-      if (draggedBaseSlotId === draggedCell.slot.id) {
-        void move(draggedCell.slot.id, target.dayOfWeek, target.slotIndex);
-      } else {
-        const swap = swapMap.get(draggedCell.slot.id);
-        if (!swap) return;
-        await toggleSwap(swap.slotAId, swap.slotBId);
-        void move(draggedBaseSlotId, target.dayOfWeek, target.slotIndex);
-      }
-      return;
+      void move(sourceCell.slot.id, target.dayOfWeek, target.slotIndex);
+    } else if (targetCell.slot.id !== sourceCell.slot.id) {
+      void swap(sourceCell.slot.id, targetCell.slot.id);
     }
-
-    const targetSlot = targetCell.slot;
-    if (draggedBaseSlotId === targetSlot.id) return;
-
-    void toggleSwap(draggedBaseSlotId, targetSlot.id);
   };
 
   // ── Handlers ────────────────────────────────────────────────────────
@@ -282,7 +266,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     if (!cell.cell) return;
 
     if (cell.cell.slot.isCancelled) {
-      void toggleCancelled(cell.cell.slot.id, false);
+      if (canEditSchedule) void toggleCancelled(cell.cell.slot.id, false);
       return;
     }
 
@@ -309,7 +293,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     } catch {
       setWeekLogs(previous);
     }
-  }, [weekLogs, weekStart, toggleCancelled]);
+  }, [weekLogs, weekStart, toggleCancelled, canEditSchedule]);
 
   const handlers = {
     onLog: (cell: GridCell, status: LogStatus) => {
@@ -324,6 +308,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
       void toggleCellCancelled(cell);
     },
     onEditVenue: (cell: GridCell) => {
+      if (!canEditSchedule) return;
       if (cell.cell) {
         setVenueEdit({
           slotId: cell.cell.slot.id,
@@ -333,6 +318,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
       }
     },
     onRemove: (cell: GridCell) => {
+      if (!canEditSchedule) return;
       if (cell.cell) void unassign(cell.cell.slot.id);
     },
     onSlotClick: (cell: GridCell) => {
@@ -414,6 +400,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     const cancelled = slot.isCancelled;
     const isDateHoliday = holidayDates.has(date);
     const currentStatus = cellLogStatus(cell);
+    const canLogDate = date <= todayDate;
 
     return (
       <GlassSheet
@@ -431,37 +418,43 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
             </p>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <GlassButton
-              variant="ghost"
-              size="sm"
-              onClick={() => { handlers.onLog(cell, 'ATTENDED'); setOpenSheet(null); }}
-              className="text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/10"
-            >
-              Attend
-            </GlassButton>
-            <GlassButton
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                if (courses.find((c) => c.id === course.id)?.remainingSkips ?? 0 <= 1) void hapticWarning();
-                else void hapticAction();
-                handlers.onLog(cell, 'SKIPPED');
-                setOpenSheet(null);
-              }}
-              className="text-rose-400 border-rose-500/20 hover:bg-rose-500/10"
-            >
-              Skip
-            </GlassButton>
-            <GlassButton
-              variant="ghost"
-              size="sm"
-              onClick={() => { handlers.onLog(cell, 'GHOST'); setOpenSheet(null); }}
-              className="text-violet-400 border-violet-500/20 hover:bg-violet-500/10"
-            >
-              Ghost
-            </GlassButton>
-          </div>
+          {canLogDate ? (
+            <div className="grid grid-cols-3 gap-2">
+              <GlassButton
+                variant="ghost"
+                size="sm"
+                onClick={() => { handlers.onLog(cell, 'ATTENDED'); setOpenSheet(null); }}
+                className="text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/10"
+              >
+                Attend
+              </GlassButton>
+              <GlassButton
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  if (courses.find((c) => c.id === course.id)?.remainingSkips ?? 0 <= 1) void hapticWarning();
+                  else void hapticAction();
+                  handlers.onLog(cell, 'SKIPPED');
+                  setOpenSheet(null);
+                }}
+                className="text-rose-400 border-rose-500/20 hover:bg-rose-500/10"
+              >
+                Skip
+              </GlassButton>
+              <GlassButton
+                variant="ghost"
+                size="sm"
+                onClick={() => { handlers.onLog(cell, 'GHOST'); setOpenSheet(null); }}
+                className="text-violet-400 border-violet-500/20 hover:bg-violet-500/10"
+              >
+                Ghost
+              </GlassButton>
+            </div>
+          ) : (
+            <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-slate-400">
+              Attendance can be logged from the day of the class.
+            </p>
+          )}
 
           <div className="grid grid-cols-2 gap-2 mt-2">
             <GlassButton
@@ -534,44 +527,96 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
         {/* Week banner */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] p-0.5">
+            {isDefaultMode ? (
+              <div className="flex items-center gap-1.5 rounded-xl border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 font-semibold text-amber-300">
+                <Layers size={13} /> Default template
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] p-0.5">
+                  <button
+                    type="button"
+                    onClick={goPrevWeek}
+                    aria-label="Previous week"
+                    className="rounded-lg p-1.5 text-indigo-300 hover:bg-white/10 transition-all"
+                  >
+                    <ChevronLeft size={14} />
+                  </button>
+                  <span className="px-1 font-semibold text-slate-200">{weekRangeLabel}</span>
+                  <button
+                    type="button"
+                    onClick={goNextWeek}
+                    aria-label="Next week"
+                    className="rounded-lg p-1.5 text-indigo-300 hover:bg-white/10 transition-all"
+                  >
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+                {!isCurrentWeek && (
+                  <button
+                    type="button"
+                    onClick={goToThisWeek}
+                    className="rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1.5 font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-all"
+                  >
+                    This week
+                  </button>
+                )}
+              </>
+            )}
+            <span className="text-xs text-slate-500">
+              {isDefaultMode
+                ? '· future weeks without a custom schedule use this'
+                : isPastWeek
+                  ? '· past week · schedule locked, attendance editable'
+                  : isDefaultSchedule
+                    ? '· default schedule · edits stay in this week'
+                    : '· edits stay in this week'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {!isDefaultMode && !isPastWeek && !isDefaultSchedule && (
               <button
                 type="button"
-                onClick={goPrevWeek}
-                aria-label="Previous week"
-                className="rounded-lg p-1.5 text-indigo-300 hover:bg-white/10 transition-all"
+                onClick={() => void resetWeek()}
+                title="Discard this week's changes and use the default schedule"
+                className="flex items-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition-all"
               >
-                <ChevronLeft size={14} />
-              </button>
-              <span className="px-1 font-semibold text-slate-200">{weekRangeLabel}</span>
-              <button
-                type="button"
-                onClick={goNextWeek}
-                aria-label="Next week"
-                className="rounded-lg p-1.5 text-indigo-300 hover:bg-white/10 transition-all"
-              >
-                <ChevronRight size={14} />
-              </button>
-            </div>
-            {!isCurrentWeek && (
-              <button
-                type="button"
-                onClick={goToThisWeek}
-                className="rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1.5 font-semibold text-indigo-300 hover:bg-indigo-500/20 transition-all"
-              >
-                This week
+                <Undo2 size={12} /> Reset to default
               </button>
             )}
-            <span className="text-xs text-slate-500">· swaps &amp; cancellations apply to this week only</span>
+            <button
+              type="button"
+              onClick={toggleDefaultMode}
+              className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                isDefaultMode
+                  ? 'border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                  : 'border-white/10 text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Layers size={12} /> {isDefaultMode ? 'Done editing default' : 'Edit default'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="flex items-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition-all"
+            >
+              <RefreshCw size={12} /> Refresh
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            className="flex items-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition-all"
-          >
-            <RefreshCw size={12} /> Refresh
-          </button>
         </div>
+
+        {isDefaultMode && (
+          <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
+            Editing the <strong className="font-semibold text-amber-100">default timetable</strong>. Every future
+            week that hasn’t been customised will use it — weeks you already changed stay as they are.
+          </div>
+        )}
+
+        {isPastWeek && !isDefaultMode && (
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-slate-400">
+            This week is in the past, so its schedule is locked. You can still tap a class to fix its attendance.
+          </div>
+        )}
 
         {actionError && (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
@@ -584,7 +629,11 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
 
         {isDesktop ? (
           <div className="flex gap-4">
-            <ModulePalette courses={paletteCourses} dragActive={Boolean(dragPreview)} />
+            <ModulePalette
+              courses={paletteCourses}
+              dragActive={Boolean(dragPreview)}
+              locked={!canEditSchedule}
+            />
 
             <div
               className="grid min-w-0 flex-1 gap-2"
@@ -595,7 +644,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
               {DAY_LABELS.map((label, i) => {
                 const dayOfWeek = i + 1;
                 const date = weekDates[i];
-                const isToday = isSchoolDay && todayDow === dayOfWeek;
+                const isToday = isCurrentWeek && isSchoolDay && todayDow === dayOfWeek;
                 const isHoliday = isHolidayDate(date);
                 return (
                   <div
@@ -638,12 +687,13 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
                   key={def.index}
                   defIndex={defIndex}
                   cells={grid[defIndex]}
-                  todayDow={isSchoolDay ? todayDow : -1}
                   openMenu={openMenu}
                   setOpenMenu={setOpenMenu}
                   dragActive={Boolean(dragPreview)}
                   handlers={{ ...handlers, onLog: onLogWithClear }}
                   weekStart={weekStart}
+                  todayDate={todayDate}
+                  locked={!canEditSchedule}
                   cellLogStatus={cellLogStatus}
                   isHolidayDate={isHolidayDate}
                 />
@@ -656,10 +706,13 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
             paletteCourses={paletteCourses}
             dragActive={Boolean(dragPreview)}
             todayDow={isSchoolDay ? todayDow : -1}
+            isCurrentWeek={isCurrentWeek}
             openMenu={openMenu}
             setOpenMenu={setOpenMenu}
             handlers={{ ...handlers, onLog: onLogWithClear }}
             weekStart={weekStart}
+            todayDate={todayDate}
+            locked={!canEditSchedule}
             cellLogStatus={cellLogStatus}
             isHolidayDate={isHolidayDate}
             weekDates={weekDates}
@@ -710,12 +763,13 @@ interface CellHandlers {
 interface SlotRowGroupProps {
   defIndex: number;
   cells: GridCell[];
-  todayDow: number;
   openMenu: string | null;
   setOpenMenu: (id: string | null) => void;
   dragActive: boolean;
   handlers: CellHandlers;
   weekStart: string;
+  todayDate: string;
+  locked: boolean;
   cellLogStatus: (cell: GridCell) => LogStatus | null;
   isHolidayDate: (date: string) => boolean;
 }
@@ -723,12 +777,13 @@ interface SlotRowGroupProps {
 function SlotRowGroup({
   defIndex,
   cells,
-  todayDow,
   openMenu,
   setOpenMenu,
   dragActive,
   handlers,
   weekStart,
+  todayDate,
+  locked,
   cellLogStatus,
   isHolidayDate,
 }: SlotRowGroupProps) {
@@ -761,9 +816,10 @@ function SlotRowGroup({
           <SlotCell
             key={menuId}
             cell={cell}
-            isToday={cell.dayOfWeek === todayDow}
+            canLog={cellDate <= todayDate}
             logStatus={cellLogStatus(cell)}
             dragActive={dragActive}
+            locked={locked}
             menuOpen={openMenu === menuId}
             onToggleMenu={() => setOpenMenu(openMenu === menuId ? null : menuId)}
             onCloseMenu={() => setOpenMenu(null)}
@@ -841,10 +897,13 @@ interface MobileBoardProps {
   paletteCourses: TimetableController['courses'];
   dragActive: boolean;
   todayDow: number;
+  isCurrentWeek: boolean;
   openMenu: string | null;
   setOpenMenu: (id: string | null) => void;
   handlers: CellHandlers;
   weekStart: string;
+  todayDate: string;
+  locked: boolean;
   cellLogStatus: (cell: GridCell) => LogStatus | null;
   isHolidayDate: (date: string) => boolean;
   weekDates: string[];
@@ -858,10 +917,13 @@ function MobileBoard({
   paletteCourses,
   dragActive,
   todayDow,
+  isCurrentWeek,
   openMenu,
   setOpenMenu,
   handlers,
   weekStart,
+  todayDate,
+  locked,
   cellLogStatus,
   isHolidayDate,
   weekDates,
@@ -870,12 +932,12 @@ function MobileBoard({
 }: MobileBoardProps) {
   return (
     <div className="space-y-3">
-      <ModulePalette courses={paletteCourses} dragActive={dragActive} compact />
+      <ModulePalette courses={paletteCourses} dragActive={dragActive} compact locked={locked} />
 
       {DAY_SHORT_LABELS.map((label, dayIndex) => {
         const day = dayIndex + 1;
         const date = weekDates[dayIndex];
-        const isToday = day === todayDow;
+        const isToday = isCurrentWeek && day === todayDow;
         const isHoliday = isHolidayDate(date);
         return (
           <div key={day} className={`rounded-2xl border p-2 transition-colors
@@ -919,10 +981,11 @@ function MobileBoard({
                   key={slotRow[0]?.slotIndex ?? defIndex}
                   defIndex={defIndex}
                   cell={slotRow[dayIndex]}
-                  isToday={isToday}
+                  canLog={date <= todayDate}
                   openMenu={openMenu}
                   setOpenMenu={setOpenMenu}
                   dragActive={dragActive}
+                  locked={locked}
                   handlers={handlers}
                   weekStart={weekStart}
                   cellLogStatus={cellLogStatus}
@@ -940,10 +1003,11 @@ function MobileBoard({
 interface MobileSlotRowProps {
   defIndex: number;
   cell: GridCell;
-  isToday: boolean;
+  canLog: boolean;
   openMenu: string | null;
   setOpenMenu: (id: string | null) => void;
   dragActive: boolean;
+  locked: boolean;
   handlers: CellHandlers;
   weekStart: string;
   cellLogStatus: (cell: GridCell) => LogStatus | null;
@@ -953,10 +1017,11 @@ interface MobileSlotRowProps {
 function MobileSlotRow({
   defIndex,
   cell,
-  isToday,
+  canLog,
   openMenu,
   setOpenMenu,
   dragActive,
+  locked,
   handlers,
   weekStart,
   cellLogStatus,
@@ -985,9 +1050,10 @@ function MobileSlotRow({
         <div className="min-w-0 flex-1">
           <SlotCell
             cell={cell}
-            isToday={isToday}
+            canLog={canLog}
             logStatus={cellLogStatus(cell)}
             dragActive={dragActive}
+            locked={locked}
             menuOpen={openMenu === menuId}
             onToggleMenu={() => setOpenMenu(openMenu === menuId ? null : menuId)}
             onCloseMenu={() => setOpenMenu(null)}

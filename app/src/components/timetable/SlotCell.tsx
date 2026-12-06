@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useDroppable } from '@dnd-kit/core';
-import { ArrowLeftRight, Ban, CalendarX2, CheckCircle2, MapPin, Plus, Trash2, XCircle, Ghost } from 'lucide-react';
+import { Ban, CalendarX2, CheckCircle2, MapPin, Plus, Trash2, XCircle, Ghost, Lock } from 'lucide-react';
 import type { GridCell } from '@/lib/timetable';
 import { cellDroppableId, DAY_SHORT_LABELS } from '@/lib/timetable';
 import type { LogStatus } from '@/lib/api';
@@ -8,9 +8,12 @@ import { ModuleChip } from './ModuleChip';
 
 interface SlotCellProps {
   cell: GridCell;
-  isToday: boolean;
+  /** True when the cell's date is today or in the past, so attendance can be logged. */
+  canLog: boolean;
   logStatus: LogStatus | null;
   dragActive: boolean;
+  /** True when the schedule is read-only (past week without "Edit default"). */
+  locked: boolean;
   menuOpen: boolean;
   onToggleMenu: () => void;
   onCloseMenu: () => void;
@@ -24,9 +27,10 @@ interface SlotCellProps {
 
 export function SlotCell({
   cell,
-  isToday,
+  canLog,
   logStatus,
   dragActive,
+  locked,
   menuOpen,
   onToggleMenu,
   onCloseMenu,
@@ -39,10 +43,11 @@ export function SlotCell({
 }: SlotCellProps) {
   const { setNodeRef, isOver } = useDroppable({
     id: cellDroppableId(cell.dayOfWeek, cell.slotIndex),
+    disabled: locked,
   });
 
-  const dropHighlight = isOver && dragActive;
-  const showPlus = dragActive && !cell.slot;
+  const dropHighlight = isOver && dragActive && !locked;
+  const showPlus = dragActive && !cell.slot && !locked;
   const hasLog = Boolean(logStatus);
 
   return (
@@ -68,6 +73,7 @@ export function SlotCell({
           onOpenMenu={onToggleMenu}
           menuOpen={menuOpen}
           showLogBadge={hasLog}
+          locked={locked}
         />
       ) : showPlus ? (
         <div className="flex h-full items-center justify-center text-slate-500">
@@ -75,14 +81,7 @@ export function SlotCell({
         </div>
       ) : null}
 
-      {cell.cell?.swappedWith && (
-        <div className="absolute -top-2 left-2 z-10 flex items-center gap-1 rounded-full border border-indigo-400/40 bg-indigo-500/20 px-2 py-0.5 text-[9px] font-semibold text-indigo-200 backdrop-blur-sm">
-          <ArrowLeftRight size={9} />
-          ⇄ {DAY_SHORT_LABELS[cell.cell.swappedWith.dayOfWeek - 1]} {cell.cell.swappedWith.startTime}
-        </div>
-      )}
-
-      {hasLog && !cell.cell?.swappedWith && (
+      {hasLog && (
         <div className={`absolute -top-1 right-1 z-20 flex items-center gap-1 px-2 py-0.5 rounded-full border text-[8px] font-semibold backdrop-blur-sm
           ${logStatus === 'ATTENDED'
             ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
@@ -99,7 +98,8 @@ export function SlotCell({
       {menuOpen && cell.cell && (
         <CellMenu
           cell={cell}
-          isToday={isToday}
+          canLog={canLog}
+          locked={locked}
           onLog={onLog}
           onToggleCancelClass={onToggleCancelClass}
           onEditVenue={onEditVenue}
@@ -113,7 +113,8 @@ export function SlotCell({
 
 interface CellMenuProps {
   cell: GridCell;
-  isToday: boolean;
+  canLog: boolean;
+  locked: boolean;
   onLog: (status: LogStatus) => void;
   onToggleCancelClass: () => void;
   onEditVenue: () => void;
@@ -121,7 +122,7 @@ interface CellMenuProps {
   onClose: () => void;
 }
 
-function CellMenu({ cell, isToday, onLog, onToggleCancelClass, onEditVenue, onRemove, onClose }: CellMenuProps) {
+function CellMenu({ cell, canLog, locked, onLog, onToggleCancelClass, onEditVenue, onRemove, onClose }: CellMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -144,7 +145,7 @@ function CellMenu({ cell, isToday, onLog, onToggleCancelClass, onEditVenue, onRe
         {effect.course.code} · {DAY_SHORT_LABELS[cell.dayOfWeek - 1]} {cell.startTime}
       </div>
 
-      {isToday && (
+      {canLog && (
         <>
           <MenuItem icon={<CheckCircle2 size={13} className="text-emerald-400" />} label="Mark attended" onClick={() => onLog('ATTENDED')} />
           <MenuItem icon={<XCircle size={13} className="text-rose-400" />} label="Mark skipped" onClick={() => onLog('SKIPPED')} />
@@ -153,13 +154,24 @@ function CellMenu({ cell, isToday, onLog, onToggleCancelClass, onEditVenue, onRe
         </>
       )}
 
-      <MenuItem
-        icon={<CalendarX2 size={13} className="text-amber-400" />}
-        label={cancelled ? 'Restore class' : 'Cancel class'}
-        onClick={onToggleCancelClass}
-      />
-      <MenuItem icon={<MapPin size={13} className="text-blue-400" />} label="Edit venue" onClick={onEditVenue} />
-      <MenuItem icon={<Trash2 size={13} className="text-slate-400" />} label="Remove from timetable" onClick={onRemove} />
+      {!locked && (
+        <MenuItem
+          icon={<CalendarX2 size={13} className="text-amber-400" />}
+          label={cancelled ? 'Restore class' : 'Cancel class'}
+          onClick={onToggleCancelClass}
+        />
+      )}
+      {!locked && (
+        <>
+          <MenuItem icon={<MapPin size={13} className="text-blue-400" />} label="Edit venue" onClick={onEditVenue} />
+          <MenuItem icon={<Trash2 size={13} className="text-slate-400" />} label="Remove from timetable" onClick={onRemove} />
+        </>
+      )}
+      {locked && (
+        <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-[10px] text-slate-500">
+          <Lock size={10} /> Past week · schedule locked
+        </div>
+      )}
       {cancelled && (
         <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-[10px] text-rose-300/80">
           <Ban size={10} /> Cancelled on the base schedule

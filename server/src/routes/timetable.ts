@@ -1,31 +1,22 @@
 import { Router, json } from 'express';
-import { pool, query } from '../db.js';
-import type { CourseRow, TimetableSlotDetailRow, TimetableSlotRow, TimetableSwapRow } from '../types.js';
+import { query } from '../db.js';
+import type { CourseRow, TimetableSlotDetailRow, TimetableSlotRow } from '../types.js';
 import { SLOTS, DATE_PATTERN, TIME_PATTERN, findSlotByStart, normalizeTime } from '../slots.js';
-import { dayOfWeekOf, mondayOf, parseDate, todayLocal, dateOnly } from '../dates.js';
+import { dayOfWeekOf, mondayOf, parseDate, todayLocal } from '../dates.js';
+import {
+  deleteWeekSchedule,
+  getWeekEntries,
+  hydrateEntries,
+  materializeWeek,
+  missingCourseIds,
+  parseWeekEntries,
+  readStoredWeek,
+  saveWeekEntries,
+  type WeekEntry,
+} from '../week-schedule.js';
 
 const router = Router();
 router.use(json());
-
-interface SwapDetailRow {
-  id: string;
-  week_start: string;
-  slot_a: string;
-  slot_b: string;
-  created_at: string;
-  a_day: number;
-  a_start: string;
-  a_end: string;
-  b_day: number;
-  b_start: string;
-  b_end: string;
-  a_course_id: string;
-  b_course_id: string;
-  a_code: string;
-  a_name: string;
-  b_code: string;
-  b_name: string;
-}
 
 interface SlotWithCourse {
   id: string;
@@ -51,18 +42,6 @@ function toSlotDto(row: TimetableSlotDetailRow): SlotWithCourse {
   };
 }
 
-function swapDto(row: SwapDetailRow) {
-  return {
-    id: row.id,
-    weekStart: dateOnly(row.week_start),
-    slotAId: row.slot_a,
-    slotBId: row.slot_b,
-    createdAt: row.created_at,
-    a: { slotId: row.slot_a, courseId: row.a_course_id, dayOfWeek: row.a_day, startTime: normalizeTime(row.a_start), code: row.a_code, name: row.a_name },
-    b: { slotId: row.slot_b, courseId: row.b_course_id, dayOfWeek: row.b_day, startTime: normalizeTime(row.b_start), code: row.b_code, name: row.b_name },
-  };
-}
-
 function parseWeekStart(value: unknown): string | { error: string } {
   if (value === undefined || value === null || value === '') return mondayOf(new Date());
   if (typeof value !== 'string' || !DATE_PATTERN.test(value)) {
@@ -70,6 +49,17 @@ function parseWeekStart(value: unknown): string | { error: string } {
   }
   return mondayOf(parseDate(value));
 }
+
+function thisMonday(): string {
+  return mondayOf(new Date());
+}
+
+function isPastWeek(week: string): boolean {
+  return week < thisMonday();
+}
+
+// ── Default template (base grid) ────────────────────────────────────────────
+// These routes edit the schedule that every untouched week inherits.
 
 router.get('/', async (_req, res, next) => {
   try {
@@ -136,24 +126,35 @@ router.post('/', async (req, res, next) => {
 router.put('/slots/:id', async (req, res, next) => {
   try {
     const body = req.body as {
+      courseId?: string;
       dayOfWeek?: number;
       startTime?: string;
       venue?: string | null;
       isCancelled?: boolean;
     };
+    const hasCourse = body.courseId !== undefined;
     const hasMove = body.dayOfWeek !== undefined || body.startTime !== undefined;
     const hasVenue = 'venue' in body;
     const hasCancel = body.isCancelled !== undefined;
-    if (!hasMove && !hasVenue && !hasCancel) {
-      return res.status(400).json({ error: 'provide dayOfWeek/startTime, venue and/or isCancelled' });
+    if (!hasCourse && !hasMove && !hasVenue && !hasCancel) {
+      return res.status(400).json({ error: 'provide courseId, dayOfWeek/startTime, venue and/or isCancelled' });
     }
 
     const [slot] = await query<TimetableSlotRow>('SELECT * FROM timetable_slots WHERE id = $1', [req.params.id]);
     if (!slot) return res.status(404).json({ error: 'slot not found' });
 
+    let courseId = slot.course_id;
     let day = slot.day_of_week;
     let start = normalizeTime(slot.start_time);
 
+    if (hasCourse) {
+      if (typeof body.courseId !== 'string' || !body.courseId) {
+        return res.status(400).json({ error: 'courseId must be a non-empty string' });
+      }
+      const [course] = await query<CourseRow>('SELECT id FROM courses WHERE id = $1', [body.courseId]);
+      if (!course) return res.status(404).json({ error: 'course not found' });
+      courseId = body.courseId;
+    }
     if (body.dayOfWeek !== undefined) {
       if (!Number.isInteger(body.dayOfWeek) || body.dayOfWeek < 1 || body.dayOfWeek > 5) {
         return res.status(400).json({ error: 'dayOfWeek must be an integer 1-5 (Mon-Fri)' });
@@ -190,16 +191,17 @@ router.put('/slots/:id', async (req, res, next) => {
 
     const [row] = await query<TimetableSlotDetailRow>(
       `UPDATE timetable_slots SET
-         day_of_week = $2,
-         start_time = $3,
-         end_time = $4,
-         venue = $5,
-         is_cancelled = $6
+         course_id = $2,
+         day_of_week = $3,
+         start_time = $4,
+         end_time = $5,
+         venue = $6,
+         is_cancelled = $7
        WHERE id = $1
        RETURNING *,
          (SELECT code FROM courses WHERE id = course_id) AS course_code,
          (SELECT name FROM courses WHERE id = course_id) AS course_name`,
-      [slot.id, day, start, findSlotByStart(start)!.endTime,
+      [slot.id, courseId, day, start, findSlotByStart(start)!.endTime,
         hasVenue ? (body.venue?.trim() || null) : slot.venue,
         hasCancel ? body.isCancelled : slot.is_cancelled],
     );
@@ -222,107 +224,114 @@ router.delete('/slots/:id', async (req, res, next) => {
   }
 });
 
-// Swap = exchange the modules of two slots for one week. Posting the same pair
-// again reverts it; either slot already being in another swap reverts that one first.
-router.post('/swaps', async (req, res, next) => {
-  const client = await pool.connect();
+// Exchange the modules of two default slots (rooms stay with the period).
+router.post('/slots/swap', async (req, res, next) => {
   try {
-    const { weekStart, slotAId, slotBId } = req.body as {
-      weekStart?: string;
-      slotAId?: string;
-      slotBId?: string;
-    };
+    const { slotAId, slotBId } = req.body as { slotAId?: string; slotBId?: string };
     if (!slotAId || !slotBId) return res.status(400).json({ error: 'slotAId and slotBId are required' });
     if (slotAId === slotBId) return res.status(400).json({ error: 'cannot swap a slot with itself' });
-    const week = parseWeekStart(weekStart);
-    if (typeof week === 'object') return res.status(400).json({ error: week.error });
 
-    const [slotA] = await query<TimetableSlotRow>('SELECT * FROM timetable_slots WHERE id = $1', [slotAId]);
-    const [slotB] = await query<TimetableSlotRow>('SELECT * FROM timetable_slots WHERE id = $1', [slotBId]);
-    if (!slotA || !slotB) return res.status(404).json({ error: 'slot not found' });
-
-    const ordered = [slotAId, slotBId].sort();
-    const [a, b] = ordered;
-
-    await client.query('BEGIN');
-
-    const existing = await client.query<TimetableSwapRow>(
-      `SELECT * FROM timetable_swaps
-       WHERE week_start = $1
-         AND ((slot_a = $2 AND slot_b = $3) OR (slot_a = $3 AND slot_b = $2))`,
-      [week, a, b],
+    const rows = await query<TimetableSlotRow>(
+      'SELECT * FROM timetable_slots WHERE id = ANY($1::uuid[])',
+      [[slotAId, slotBId]],
     );
+    const a = rows.find((row) => row.id === slotAId);
+    const b = rows.find((row) => row.id === slotBId);
+    if (!a || !b) return res.status(404).json({ error: 'slot not found' });
 
-    if (existing.rows.length > 0) {
-      await client.query('DELETE FROM timetable_swaps WHERE id = $1', [existing.rows[0].id]);
-      await client.query('COMMIT');
-      return res.json({ action: 'reverted', swap: null });
-    }
-
-    // Revert any other swaps touching either slot so each slot is in at most one swap.
-    await client.query(
-      `DELETE FROM timetable_swaps
-       WHERE week_start = $1 AND (slot_a IN ($2, $3) OR slot_b IN ($2, $3))`,
-      [week, a, b],
+    await query(
+      `UPDATE timetable_slots
+          SET course_id = CASE id WHEN $1::uuid THEN $3::uuid WHEN $2::uuid THEN $4::uuid ELSE course_id END
+        WHERE id IN ($1::uuid, $2::uuid)`,
+      [a.id, b.id, b.course_id, a.course_id],
     );
-
-    const created = await client.query<TimetableSwapRow>(
-      `INSERT INTO timetable_swaps (week_start, slot_a, slot_b)
-       VALUES ($1, $2, $3)
-       RETURNING *`,
-      [week, a, b],
-    );
-    await client.query('COMMIT');
-    res.status(201).json({ action: 'created', swapId: created.rows[0].id });
+    res.json({ swapped: true });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => undefined);
     next(err);
-  } finally {
-    client.release();
   }
 });
 
-router.get('/swaps', async (req, res, next) => {
+// ── Per-week schedule snapshots ─────────────────────────────────────────────
+
+/**
+ * Schedule for one week. The current week is snapshotted on first read so it is
+ * preserved once it becomes a past week; other weeks fall back to the default
+ * template until they are edited.
+ */
+router.get('/week', async (req, res, next) => {
   try {
     const week = parseWeekStart(req.query.week);
     if (typeof week === 'object') return res.status(400).json({ error: week.error });
 
-    const rows = await query<SwapDetailRow>(
-      `SELECT s.id, s.week_start, s.slot_a, s.slot_b, s.created_at,
-              pa.day_of_week AS a_day, pa.start_time AS a_start, pa.end_time AS a_end,
-              pb.day_of_week AS b_day, pb.start_time AS b_start, pb.end_time AS b_end,
-              ca.code AS a_code, ca.name AS a_name,
-              cb.code AS b_code, cb.name AS b_name
-       FROM timetable_swaps s
-       JOIN timetable_slots pa ON pa.id = s.slot_a
-       JOIN timetable_slots pb ON pb.id = s.slot_b
-       JOIN courses ca ON ca.id = pa.course_id
-       JOIN courses cb ON cb.id = pb.course_id
-       WHERE s.week_start = $1
-       ORDER BY s.created_at ASC`,
-      [week],
-    );
-    res.json(rows.map(swapDto));
+    let stored = await readStoredWeek(week);
+    // Freeze the current week on first read so it survives into the past.
+    if (!stored && week === thisMonday()) {
+      stored = await materializeWeek(week);
+    }
+
+    res.json({
+      weekStart: week,
+      isDefault: stored === null,
+      isPast: isPastWeek(week),
+      entries: await hydrateEntries(stored ?? await getWeekEntries(week)),
+    });
   } catch (err) {
     next(err);
   }
 });
 
-router.delete('/swaps/:id', async (req, res, next) => {
+router.put('/week', async (req, res, next) => {
   try {
-    const [swap] = await query<TimetableSwapRow>(
-      'DELETE FROM timetable_swaps WHERE id = $1 RETURNING id',
-      [req.params.id],
-    );
-    if (!swap) return res.status(404).json({ error: 'swap not found' });
-    res.status(204).end();
+    const body = req.body as { week?: string; entries?: unknown };
+    const week = parseWeekStart(body.week ?? req.query.week);
+    if (typeof week === 'object') return res.status(400).json({ error: week.error });
+    if (isPastWeek(week)) {
+      return res.status(409).json({ error: 'past weeks are read-only' });
+    }
+
+    const parsed = parseWeekEntries(body.entries);
+    if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+
+    const missing = await missingCourseIds(parsed);
+    if (missing.length > 0) {
+      return res.status(404).json({ error: 'one or more modules no longer exist' });
+    }
+
+    await materializeWeek(week);
+    await saveWeekEntries(week, parsed);
+
+    res.json({
+      weekStart: week,
+      isDefault: false,
+      isPast: false,
+      entries: await hydrateEntries(parsed),
+    });
   } catch (err) {
     next(err);
   }
 });
 
-// Effective schedule for one date: base grid with the week's swaps applied,
-// plus each slot's attendance log status for that date.
+router.delete('/week', async (req, res, next) => {
+  try {
+    const week = parseWeekStart(req.body?.week ?? req.query.week);
+    if (typeof week === 'object') return res.status(400).json({ error: week.error });
+    if (isPastWeek(week)) {
+      return res.status(409).json({ error: 'past weeks are read-only' });
+    }
+
+    await deleteWeekSchedule(week);
+    res.json({
+      weekStart: week,
+      isDefault: true,
+      isPast: false,
+      entries: await hydrateEntries(await getWeekEntries(week)),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Effective schedule for one date, plus each slot's attendance log status.
 router.get('/today', async (req, res, next) => {
   try {
     const dateParam = typeof req.query.date === 'string' && DATE_PATTERN.test(req.query.date)
@@ -336,30 +345,8 @@ router.get('/today', async (req, res, next) => {
     }
     const week = mondayOf(date);
 
-    const [slotRows, swapRows, logRows] = await Promise.all([
-      query<TimetableSlotDetailRow>(
-        `SELECT t.*, c.code AS course_code, c.name AS course_name
-         FROM timetable_slots t
-         JOIN courses c ON c.id = t.course_id
-         WHERE t.day_of_week = $1
-         ORDER BY t.start_time ASC`,
-        [dow],
-      ),
-      query<SwapDetailRow>(
-        `SELECT s.id, s.week_start, s.slot_a, s.slot_b, s.created_at,
-                pa.day_of_week AS a_day, pa.start_time AS a_start, pa.end_time AS a_end,
-                pb.day_of_week AS b_day, pb.start_time AS b_start, pb.end_time AS b_end,
-                pa.course_id AS a_course_id, pb.course_id AS b_course_id,
-                ca.code AS a_code, ca.name AS a_name,
-                cb.code AS b_code, cb.name AS b_name
-         FROM timetable_swaps s
-         JOIN timetable_slots pa ON pa.id = s.slot_a
-         JOIN timetable_slots pb ON pb.id = s.slot_b
-         JOIN courses ca ON ca.id = pa.course_id
-         JOIN courses cb ON cb.id = pb.course_id
-         WHERE s.week_start = $1`,
-        [week],
-      ),
+    const [weekEntries, logRows] = await Promise.all([
+      getWeekEntries(week),
       query<{ course_id: string; slot_time: string; status: 'ATTENDED' | 'SKIPPED' | 'CANCELLED' | 'GHOST' }>(
         `SELECT course_id, slot_time::text AS slot_time, status
          FROM attendance_logs
@@ -368,49 +355,26 @@ router.get('/today', async (req, res, next) => {
       ),
     ]);
 
-    // slotId -> the other side of its swap (that slot's module takes over this period)
-    const partner = new Map<string, {
-      courseId: string;
-      code: string;
-      name: string;
-      dayOfWeek: number;
-      startTime: string;
-    }>();
-    for (const s of swapRows) {
-      partner.set(s.slot_a, {
-        courseId: s.b_course_id, code: s.b_code, name: s.b_name,
-        dayOfWeek: s.b_day, startTime: normalizeTime(s.b_start),
-      });
-      partner.set(s.slot_b, {
-        courseId: s.a_course_id, code: s.a_code, name: s.a_name,
-        dayOfWeek: s.a_day, startTime: normalizeTime(s.a_start),
-      });
-    }
+    const dayEntries: WeekEntry[] = weekEntries
+      .filter((entry) => entry.dayOfWeek === dow)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
     const logStatus = new Map<string, 'ATTENDED' | 'SKIPPED' | 'CANCELLED' | 'GHOST'>();
-    for (const l of logRows) {
-      logStatus.set(`${l.course_id}|${normalizeTime(l.slot_time)}`, l.status);
+    for (const log of logRows) {
+      logStatus.set(`${log.course_id}|${normalizeTime(log.slot_time)}`, log.status);
     }
 
-    const payload = slotRows.map((row) => {
-      const swapped = partner.get(row.id) ?? null;
-      const effectiveCourse = swapped
-        ? { id: swapped.courseId, code: swapped.code, name: swapped.name }
-        : { id: row.course_id, code: row.course_code, name: row.course_name };
-      return {
-        id: row.id,
-        dayOfWeek: row.day_of_week,
-        startTime: normalizeTime(row.start_time),
-        endTime: normalizeTime(row.end_time),
-        venue: row.venue,
-        isCancelled: row.is_cancelled,
-        course: effectiveCourse,
-        swappedWith: swapped
-          ? { dayOfWeek: swapped.dayOfWeek, startTime: swapped.startTime, code: swapped.code }
-          : null,
-        logStatus: logStatus.get(`${effectiveCourse.id}|${normalizeTime(row.start_time)}`) ?? null,
-      };
-    });
+    const payload = (await hydrateEntries(dayEntries)).map((entry) => ({
+      id: entry.id,
+      dayOfWeek: entry.dayOfWeek,
+      startTime: entry.startTime,
+      endTime: entry.endTime,
+      venue: entry.venue,
+      isCancelled: entry.isCancelled,
+      course: entry.course,
+      swappedWith: null,
+      logStatus: logStatus.get(`${entry.course.id}|${entry.startTime}`) ?? null,
+    }));
 
     res.json(payload);
   } catch (err) {

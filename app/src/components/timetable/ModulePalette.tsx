@@ -9,11 +9,13 @@ interface ModulePaletteProps {
   dragActive: boolean;
   /** Mobile layout: full width, chips wrap into rows. */
   compact?: boolean;
+  /** True when the schedule is read-only (past week). */
+  locked?: boolean;
 }
 
 /** Kanban-style sidebar of modules that are not placed anywhere on the grid. */
-export function ModulePalette({ courses, dragActive, compact = false }: ModulePaletteProps) {
-  const { setNodeRef, isOver } = useDroppable({ id: 'palette' });
+export function ModulePalette({ courses, dragActive, compact = false, locked = false }: ModulePaletteProps) {
+  const { setNodeRef, isOver } = useDroppable({ id: 'palette', disabled: locked });
 
   return (
     <div
@@ -51,23 +53,26 @@ export function ModulePalette({ courses, dragActive, compact = false }: ModulePa
             </p>
           )}
           {courses.map((course) => (
-            <PaletteChip key={course.id} course={course} />
+            <PaletteChip key={course.id} course={course} locked={locked} />
           ))}
         </div>
       </div>
 
       {!compact && (
         <p className="px-1 pt-3 text-[10px] leading-relaxed text-slate-500">
-          Drag into a slot to schedule. Drag onto another module to swap for this week.
+          {locked
+            ? 'This week is in the past, so its schedule is locked. Switch to this week or the default template to edit it.'
+            : 'Drag into a slot to schedule. Drag onto another module to swap the two.'}
         </p>
       )}
     </div>
   );
 }
 
-function PaletteChip({ course }: { course: CourseStats }) {
+function PaletteChip({ course, locked }: { course: CourseStats; locked: boolean }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: dragIdForCourse(course.id),
+    disabled: locked,
   });
 
   return (
@@ -76,7 +81,9 @@ function PaletteChip({ course }: { course: CourseStats }) {
       {...listeners}
       {...attributes}
       onContextMenu={(e) => e.preventDefault()}
-      className={`draggable-item flex cursor-grab items-center gap-2 rounded-2xl border border-white/10 bg-slate-900/70 px-2.5 py-2 transition-all hover:bg-slate-800/60 active:cursor-grabbing select-none outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
+      className={`draggable-item flex items-center gap-2 rounded-2xl border border-white/10 bg-slate-900/70 px-2.5 py-2 transition-all hover:bg-slate-800/60 select-none outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
+        locked ? 'cursor-default opacity-60' : 'cursor-grab active:cursor-grabbing'
+      } ${
         isDragging ? 'opacity-30' : ''
       }`}
     >
