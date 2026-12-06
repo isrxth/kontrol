@@ -2,6 +2,7 @@ import { useState, useEffect, lazy, Suspense } from 'react';
 import { ReactiveBackground } from '@/components/ui/ReactiveBackground';
 import { GlassPanel } from '@/components/glassyui/glass-panel';
 import { DashboardMobileSkeleton } from '@/components/ui/GlassySkeleton';
+import { TabErrorBoundary } from '@/components/ui/TabErrorBoundary';
 import { ModuleFormModal } from '@/components/ModuleFormModal';
 import { syncAllNotifications } from '@/lib/notifications';
 
@@ -191,21 +192,25 @@ export function MobileShell({
 
         {activeTab === 'timetable' && (
           <div className="px-2 pt-2">
-            <Suspense fallback={<div className="p-8 text-center text-slate-400">Loading timetable…</div>}>
-              <TimetableBoard timetable={timetable} />
-            </Suspense>
+            <TabErrorBoundary resetKey="timetable">
+              <Suspense fallback={<div className="p-8 text-center text-slate-400">Loading timetable…</div>}>
+                <TimetableBoard timetable={timetable} />
+              </Suspense>
+            </TabErrorBoundary>
           </div>
         )}
 
         {activeTab === 'projects' && (
           <div className="px-2 pt-2">
-            <Suspense fallback={<div className="p-8 text-center text-slate-400">Loading vault…</div>}>
-              <BuildVault
-                projectsCtrl={projectsCtrl}
-                activitiesCtrl={activitiesCtrl}
-                courses={courses}
-              />
-            </Suspense>
+            <TabErrorBoundary resetKey="projects">
+              <Suspense fallback={<div className="p-8 text-center text-slate-400">Loading vault…</div>}>
+                <BuildVault
+                  projectsCtrl={projectsCtrl}
+                  activitiesCtrl={activitiesCtrl}
+                  courses={courses}
+                />
+              </Suspense>
+            </TabErrorBoundary>
           </div>
         )}
 

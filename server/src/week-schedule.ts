@@ -154,12 +154,15 @@ async function applyLegacySwaps(week: string, entries: WeekEntry[]): Promise<Wee
 
 /** The stored snapshot for a week, or null when the week still tracks the default. */
 export async function readStoredWeek(week: string): Promise<WeekEntry[] | null> {
-  const rows = await query<{ entries: WeekEntry[] }>(
+  const rows = await query<{ entries: WeekEntry[] | null }>(
     'SELECT entries FROM timetable_week_schedules WHERE week_start = $1',
     [week],
   );
   if (rows.length === 0) return null;
-  return rows[0].entries.map(normalizeEntry);
+  const entries = rows[0].entries;
+  // JSONB comes back parsed; guard against hand-edited or malformed rows.
+  if (!Array.isArray(entries)) return [];
+  return entries.map(normalizeEntry);
 }
 
 /**
@@ -251,8 +254,9 @@ export async function removeCourseFromWeekSchedules(
   ) as { rows: Array<{ week_start: string; entries: WeekEntry[] }> };
 
   for (const row of result.rows) {
-    const next = row.entries.filter((entry) => entry.courseId !== courseId);
-    if (next.length !== row.entries.length) {
+    const entries = Array.isArray(row.entries) ? row.entries : [];
+    const next = entries.filter((entry) => entry.courseId !== courseId);
+    if (next.length !== entries.length) {
       await client.query(
         'UPDATE timetable_week_schedules SET entries = $2::jsonb WHERE week_start = $1',
         [row.week_start, JSON.stringify(next)],

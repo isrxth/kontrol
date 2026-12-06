@@ -23,6 +23,30 @@ interface LoadedWeek {
 }
 
 /**
+ * The week cache holds the whole `TimetableWeek` payload (that is what
+ * `api.request` stores for `/timetable/week`). Always read `.entries` from it —
+ * treating the cached object as the entry array is what blanked the grid.
+ */
+function readWeekCache(week: string): TimetableSlot[] | null {
+  const cached = getCached<{ entries?: TimetableSlot[] }>(CACHE_KEYS.weekFor(week));
+  return Array.isArray(cached?.entries) ? cached.entries : null;
+}
+
+function writeWeekCache(week: string, entries: TimetableSlot[], isDefault: boolean) {
+  setCached(CACHE_KEYS.weekFor(week), {
+    weekStart: week,
+    isDefault,
+    isPast: week < mondayOf(new Date()),
+    entries,
+  });
+}
+
+/** Cached lists can be stale or malformed; never hand a non-array to the grid. */
+function asEntries<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
+/**
  * Timetable controller.
  *
  * Model: `timetable_slots` on the server is the **default template** used by
@@ -38,15 +62,14 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
   const [isDefaultMode, setIsDefaultMode] = useState(false);
   const [weekIsDefault, setWeekIsDefault] = useState(true);
   const [slots, setSlots] = useState<TimetableSlot[]>(
-    () => getCached<TimetableSlot[]>(CACHE_KEYS.weekFor(mondayOf(new Date())))
-      ?? getCached<TimetableSlot[]>(CACHE_KEYS.timetable)
-      ?? []
+    () => readWeekCache(mondayOf(new Date()))
+      ?? asEntries(getCached<TimetableSlot[]>(CACHE_KEYS.timetable))
   );
   const [today, setToday] = useState<TodaySlot[]>(
-    () => getCached<TodaySlot[]>(CACHE_KEYS.today) ?? []
+    () => asEntries(getCached<TodaySlot[]>(CACHE_KEYS.today))
   );
   const [loading, setLoading] = useState(
-    () => !getCached<TimetableSlot[]>(CACHE_KEYS.weekFor(mondayOf(new Date())))
+    () => readWeekCache(mondayOf(new Date())) === null
   );
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -70,17 +93,19 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
 
   const loadWeek = useCallback(async (): Promise<LoadedWeek> => {
     if (isDefaultMode) {
-      return { entries: await api.getTimetable(), isDefault: false };
+      return { entries: asEntries<TimetableSlot>(await api.getTimetable()), isDefault: false };
     }
     const data = await api.getWeekSchedule(weekStart);
-    return { entries: data.entries, isDefault: data.isDefault };
+    const entries = asEntries<TimetableSlot>(data?.entries);
+    writeWeekCache(weekStart, entries, Boolean(data?.isDefault));
+    return { entries, isDefault: Boolean(data?.isDefault) };
   }, [isDefaultMode, weekStart]);
 
   const refetch = useCallback(async () => {
     const [weekData, todayData] = await Promise.all([loadWeek(), api.getToday()]);
-    setSlots(weekData.entries);
+    setSlots(asEntries<TimetableSlot>(weekData.entries));
     setWeekIsDefault(weekData.isDefault);
-    setToday(todayData);
+    setToday(asEntries<TodaySlot>(todayData));
   }, [loadWeek]);
 
   useEffect(() => {
@@ -90,9 +115,9 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
       try {
         const [weekData, todayData] = await Promise.all([loadWeek(), api.getToday()]);
         if (cancelled) return;
-        setSlots(weekData.entries);
+        setSlots(asEntries<TimetableSlot>(weekData.entries));
         setWeekIsDefault(weekData.isDefault);
-        setToday(todayData);
+        setToday(asEntries<TodaySlot>(todayData));
         setError(null);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load timetable');
@@ -116,12 +141,12 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
     async (optimistic: TimetableSlot[], action: () => Promise<unknown>) => {
       const previous = slots;
       const previousIsDefault = weekIsDefault;
-      const cacheKey = isDefaultMode ? CACHE_KEYS.timetable : CACHE_KEYS.weekFor(weekStart);
 
       setActionError(null);
       setBusy(true);
       setSlots(optimistic);
-      setCached(cacheKey, optimistic);
+      if (isDefaultMode) setCached(CACHE_KEYS.timetable, optimistic);
+      else writeWeekCache(weekStart, optimistic, false);
       if (!isDefaultMode) setWeekIsDefault(false);
 
       try {
@@ -129,7 +154,8 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
         void refetch();
       } catch (err) {
         setSlots(previous);
-        setCached(cacheKey, previous);
+        if (isDefaultMode) setCached(CACHE_KEYS.timetable, previous);
+        else writeWeekCache(weekStart, previous, previousIsDefault);
         if (!isDefaultMode) setWeekIsDefault(previousIsDefault);
         setActionError(err instanceof Error ? err.message : 'Action failed');
       } finally {
@@ -148,7 +174,7 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
   const changeWeek = useCallback((next: string) => {
     setIsDefaultMode(false);
     setWeekStart(next);
-    setSlots(getCached<TimetableSlot[]>(CACHE_KEYS.weekFor(next)) ?? []);
+    setSlots(readWeekCache(next) ?? []);
   }, []);
 
   const goPrevWeek = useCallback(

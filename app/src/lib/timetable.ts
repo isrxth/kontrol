@@ -76,7 +76,21 @@ export interface GridCell {
   cell: EffectiveCell | null;
 }
 
-export function buildGrid(slots: TimetableSlot[]): GridCell[][] {
+/**
+ * Cached/local data can be stale or the wrong shape (e.g. a `TimetableWeek`
+ * payload left under a key that should hold entries). Never let that reach the
+ * grid: a non-array here used to blank the whole timetable tab.
+ */
+function asSlotList(slots: unknown): TimetableSlot[] {
+  if (Array.isArray(slots)) return slots as TimetableSlot[];
+  if (slots && typeof slots === 'object' && Array.isArray((slots as { entries?: unknown }).entries)) {
+    return (slots as { entries: TimetableSlot[] }).entries;
+  }
+  return [];
+}
+
+export function buildGrid(input: TimetableSlot[]): GridCell[][] {
+  const slots = asSlotList(input);
   const byPosition = new Map<string, TimetableSlot>();
   for (const slot of slots) {
     const def = timetableSlots.find((s) => s.startTime === slot.startTime);
@@ -99,8 +113,9 @@ export function buildGrid(slots: TimetableSlot[]): GridCell[][] {
   );
 }
 
-export function unplacedCourses<T extends { id: string }>(courses: T[], slots: TimetableSlot[]): T[] {
-  const placed = new Set(slots.map((slot) => slot.courseId));
+export function unplacedCourses<T extends { id: string }>(input: T[], slots: TimetableSlot[]): T[] {
+  const courses = Array.isArray(input) ? input : [];
+  const placed = new Set(asSlotList(slots).map((slot) => slot.courseId));
   return courses.filter((c) => !placed.has(c.id));
 }
 
