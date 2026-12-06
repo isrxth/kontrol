@@ -1,4 +1,4 @@
-import { timetableSlots, type TimetableCourseInfo, type TimetableSlot, type TimetableSwap } from './api';
+import { timetableSlots, type TimetableCourseInfo, type TimetableSlot } from './api';
 import { parseDateOnly } from './dates';
 
 export const DAY_LABELS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'] as const;
@@ -61,55 +61,10 @@ export function parseCellDroppableId(id: string): { dayOfWeek: number; slotIndex
   return { dayOfWeek: Number(day), slotIndex: Number(index) };
 }
 
-export interface SwapPartner {
-  slotId: string;
-  dayOfWeek: number;
-  startTime: string;
-  code: string;
-  name: string;
-}
-
-/** slotId -> the swap it participates in this week */
-export function buildSwapMap(swaps: TimetableSwap[]): Map<string, TimetableSwap> {
-  const map = new Map<string, TimetableSwap>();
-  for (const s of swaps) {
-    map.set(s.slotAId, s);
-    map.set(s.slotBId, s);
-  }
-  return map;
-}
-
-export function swapPartnerOf(slotId: string, swap: TimetableSwap): SwapPartner {
-  return swap.slotAId === slotId
-    ? { slotId: swap.slotBId, dayOfWeek: swap.b.dayOfWeek, startTime: swap.b.startTime, code: swap.b.code, name: swap.b.name }
-    : { slotId: swap.slotAId, dayOfWeek: swap.a.dayOfWeek, startTime: swap.a.startTime, code: swap.a.code, name: swap.a.name };
-}
-
 export interface EffectiveCell {
   slot: TimetableSlot;
-  /** The module that actually runs in this cell this week (swap-aware). */
+  /** The module that actually runs in this cell. */
   course: TimetableCourseInfo;
-  /** Present when a weekly swap puts a foreign module in this cell. */
-  swappedWith: { dayOfWeek: number; startTime: string; code: string } | null;
-  /** The slot row that owns the displayed module on the base grid. */
-  baseSlotId: string;
-}
-
-export function resolveCell(slot: TimetableSlot, swapMap: Map<string, TimetableSwap>): EffectiveCell {
-  const swap = swapMap.get(slot.id);
-  if (!swap) {
-    return { slot, course: slot.course, swappedWith: null, baseSlotId: slot.id };
-  }
-  const partner = swapPartnerOf(slot.id, swap);
-  const partnerCourse = partner.slotId === swap.slotAId
-    ? { id: swap.a.courseId, code: swap.a.code, name: swap.a.name }
-    : { id: swap.b.courseId, code: swap.b.code, name: swap.b.name };
-  return {
-    slot,
-    course: partnerCourse,
-    swappedWith: { dayOfWeek: partner.dayOfWeek, startTime: partner.startTime, code: partner.code },
-    baseSlotId: partner.slotId,
-  };
 }
 
 export interface GridCell {
@@ -121,7 +76,21 @@ export interface GridCell {
   cell: EffectiveCell | null;
 }
 
-export function buildGrid(slots: TimetableSlot[], swapMap: Map<string, TimetableSwap>): GridCell[][] {
+/**
+ * Cached/local data can be stale or the wrong shape (e.g. a `TimetableWeek`
+ * payload left under a key that should hold entries). Never let that reach the
+ * grid: a non-array here used to blank the whole timetable tab.
+ */
+function asSlotList(slots: unknown): TimetableSlot[] {
+  if (Array.isArray(slots)) return slots as TimetableSlot[];
+  if (slots && typeof slots === 'object' && Array.isArray((slots as { entries?: unknown }).entries)) {
+    return (slots as { entries: TimetableSlot[] }).entries;
+  }
+  return [];
+}
+
+export function buildGrid(input: TimetableSlot[]): GridCell[][] {
+  const slots = asSlotList(input);
   const byPosition = new Map<string, TimetableSlot>();
   for (const slot of slots) {
     const def = timetableSlots.find((s) => s.startTime === slot.startTime);
@@ -138,19 +107,15 @@ export function buildGrid(slots: TimetableSlot[], swapMap: Map<string, Timetable
         startTime: def.startTime,
         endTime: def.endTime,
         slot,
-        cell: slot ? resolveCell(slot, swapMap) : null,
+        cell: slot ? { slot, course: slot.course } : null,
       };
     }),
   );
 }
 
-export function unplacedCourses<T extends { id: string }>(courses: T[], slots: TimetableSlot[], swapMap: Map<string, TimetableSwap>): T[] {
-  const placed = new Set<string>();
-  for (const slot of slots) {
-    const cell = resolveCell(slot, swapMap);
-    placed.add(slot.courseId);
-    placed.add(cell.course.id);
-  }
+export function unplacedCourses<T extends { id: string }>(input: T[], slots: TimetableSlot[]): T[] {
+  const courses = Array.isArray(input) ? input : [];
+  const placed = new Set(asSlotList(slots).map((slot) => slot.courseId));
   return courses.filter((c) => !placed.has(c.id));
 }
 

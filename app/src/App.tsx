@@ -6,6 +6,7 @@ import { GlassSurface } from '@/components/glassyui/glass-surface';
 import { GlassPanel } from '@/components/glassyui/glass-panel';
 import { GlassButton } from '@/components/glassyui/glass-button';
 import { DashboardDesktopSkeleton } from '@/components/ui/GlassySkeleton';
+import { TabErrorBoundary } from '@/components/ui/TabErrorBoundary';
 import { useCourses } from '@/hooks/useCourses';
 import { useTimetable } from '@/hooks/useTimetable';
 import { useProjects } from '@/hooks/useProjects';
@@ -409,15 +410,19 @@ function MainApp() {
 
           {/* Tab Views */}
           {activeTab === 'timetable' && (
-            <Suspense fallback={<div className="p-12 text-center text-slate-400">Loading timetable…</div>}>
-              <TimetableBoard timetable={timetable} />
-            </Suspense>
+            <TabErrorBoundary resetKey="timetable">
+              <Suspense fallback={<div className="p-12 text-center text-slate-400">Loading timetable…</div>}>
+                <TimetableBoard timetable={timetable} />
+              </Suspense>
+            </TabErrorBoundary>
           )}
 
           {activeTab === 'projects' && (
-            <Suspense fallback={<div className="p-12 text-center text-slate-400">Loading vault…</div>}>
-              <BuildVault projectsCtrl={projectsCtrl} activitiesCtrl={activitiesCtrl} courses={courses} />
-            </Suspense>
+            <TabErrorBoundary resetKey="projects">
+              <Suspense fallback={<div className="p-12 text-center text-slate-400">Loading vault…</div>}>
+                <BuildVault projectsCtrl={projectsCtrl} activitiesCtrl={activitiesCtrl} courses={courses} />
+              </Suspense>
+            </TabErrorBoundary>
           )}
 
           {activeTab === 'notifications' && (

@@ -64,14 +64,12 @@ export interface TimetableSlot {
   course: TimetableCourseInfo;
 }
 
-export interface TimetableSwap {
-  id: string;
+export interface TimetableWeek {
   weekStart: string;
-  slotAId: string;
-  slotBId: string;
-  createdAt: string;
-  a: { slotId: string; courseId: string; dayOfWeek: number; startTime: string; code: string; name: string };
-  b: { slotId: string; courseId: string; dayOfWeek: number; startTime: string; code: string; name: string };
+  /** True when the week still follows the default template. */
+  isDefault: boolean;
+  isPast: boolean;
+  entries: TimetableSlot[];
 }
 
 export interface TodaySlot {
@@ -213,10 +211,9 @@ export function getAuthToken(): string | null {
 function getCacheKeyForPath(path: string): string | null {
   if (path === '/courses/stats') return CACHE_KEYS.courses;
   if (path === '/timetable') return CACHE_KEYS.timetable;
-  if (path === '/timetable/swaps') return CACHE_KEYS.swaps;
-  if (path.startsWith('/timetable/swaps?week=')) {
-    const week = decodeURIComponent(path.slice('/timetable/swaps?week='.length));
-    return CACHE_KEYS.swapsFor(week);
+  if (path.startsWith('/timetable/week?week=')) {
+    const week = decodeURIComponent(path.slice('/timetable/week?week='.length));
+    return CACHE_KEYS.weekFor(week);
   }
   if (path === '/timetable/today') return CACHE_KEYS.today;
   if (path === '/projects') return CACHE_KEYS.projects;
@@ -350,7 +347,7 @@ export const api = {
     });
   },
 
-  updateSlot: (slotId: string, input: { venue?: string | null; isCancelled?: boolean }) =>
+  updateSlot: (slotId: string, input: { courseId?: string; venue?: string | null; isCancelled?: boolean }) =>
     request<TimetableSlot>(`/timetable/slots/${slotId}`, {
       method: 'PUT',
       body: JSON.stringify(input),
@@ -359,16 +356,36 @@ export const api = {
   removeSlot: (slotId: string) =>
     request<void>(`/timetable/slots/${slotId}`, { method: 'DELETE' }),
 
-  toggleSwap: (slotAId: string, slotBId: string, weekStart?: string) =>
-    request<{ action: 'created' | 'reverted'; swapId?: string }>('/timetable/swaps', {
+  swapBaseSlots: (slotAId: string, slotBId: string) =>
+    request<{ swapped: boolean }>('/timetable/slots/swap', {
       method: 'POST',
-      body: JSON.stringify({ slotAId, slotBId, weekStart }),
+      body: JSON.stringify({ slotAId, slotBId }),
     }),
 
-  getSwaps: (weekStart?: string) => {
-    const query = weekStart ? `?week=${encodeURIComponent(weekStart)}` : '';
-    return request<TimetableSwap[]>(`/timetable/swaps${query}`);
-  },
+  getWeekSchedule: (weekStart: string) =>
+    request<TimetableWeek>(`/timetable/week?week=${encodeURIComponent(weekStart)}`),
+
+  saveWeekSchedule: (weekStart: string, entries: TimetableSlot[]) =>
+    request<TimetableWeek>('/timetable/week', {
+      method: 'PUT',
+      body: JSON.stringify({
+        week: weekStart,
+        entries: entries.map((entry) => ({
+          id: entry.id,
+          courseId: entry.courseId,
+          dayOfWeek: entry.dayOfWeek,
+          startTime: entry.startTime,
+          venue: entry.venue,
+          isCancelled: entry.isCancelled,
+        })),
+      }),
+    }),
+
+  resetWeekSchedule: (weekStart: string) =>
+    request<TimetableWeek>('/timetable/week', {
+      method: 'DELETE',
+      body: JSON.stringify({ week: weekStart }),
+    }),
 
   getToday: (date?: string) =>
     request<TodaySlot[]>(`/timetable/today${date ? `?date=${encodeURIComponent(date)}` : ''}`),

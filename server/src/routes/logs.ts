@@ -3,6 +3,7 @@ import { query } from '../db.js';
 import type { AttendanceLogRow, CourseRow } from '../types.js';
 import { DATE_PATTERN, TIME_PATTERN, normalizeTime } from '../slots.js';
 import { dayOfWeekOf, mondayOf, parseDate, dateOnly, todayLocal, isValidDateOnly } from '../dates.js';
+import { getWeekEntries } from '../week-schedule.js';
 
 const router = Router();
 router.use(json());
@@ -62,26 +63,18 @@ router.post('/:id/logs', async (req, res, next) => {
     if (!course) return res.status(404).json({ error: 'course not found' });
 
     // A slot-context log requires the module to actually sit in that period on
-    // that date, either on the base grid or via that week's swap overrides.
+    // that date according to the schedule stored for that week.
     if (slot) {
       const dow = dayOfWeekOf(parseDate(date));
       const week = mondayOf(parseDate(date));
-      const [occupies] = await query<{ ok: boolean }>(
-        `SELECT EXISTS (
-           SELECT 1 FROM timetable_slots
-           WHERE course_id = $1 AND day_of_week = $2 AND start_time = $3
-         ) OR EXISTS (
-           SELECT 1
-           FROM timetable_swaps s
-           JOIN timetable_slots pa ON pa.id = s.slot_a
-           JOIN timetable_slots pb ON pb.id = s.slot_b
-           WHERE s.week_start = $4
-             AND ((pa.day_of_week = $2 AND pa.start_time = $3 AND pb.course_id = $1)
-               OR (pb.day_of_week = $2 AND pb.start_time = $3 AND pa.course_id = $1))
-         ) AS ok`,
-        [req.params.id, dow, slot, week],
+      const entries = await getWeekEntries(week);
+      const scheduled = entries.some(
+        (entry) =>
+          entry.courseId === req.params.id &&
+          entry.dayOfWeek === dow &&
+          entry.startTime === slot,
       );
-      if (!occupies?.ok) {
+      if (!scheduled) {
         return res.status(409).json({ error: 'module is not scheduled in that slot on that date' });
       }
     }

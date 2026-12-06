@@ -4,8 +4,7 @@ import { BASE, getAuthToken, type CourseStats, type LogStatus } from './api';
 export const CACHE_KEYS = {
   courses: 'kontrol_cache_courses',
   timetable: 'kontrol_cache_timetable',
-  swaps: 'kontrol_cache_swaps',
-  swapsFor: (weekStart: string) => `kontrol_cache_swaps_${weekStart}`,
+  weekFor: (weekStart: string) => `kontrol_cache_week_${weekStart}`,
   today: 'kontrol_cache_today',
   projects: 'kontrol_cache_projects',
   activities: 'kontrol_cache_activities',

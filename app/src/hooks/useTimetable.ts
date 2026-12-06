@@ -4,11 +4,11 @@ import {
   timetableSlots,
   type CourseStats,
   type LogStatus,
+  type TimetableCourseInfo,
   type TimetableSlot,
-  type TimetableSwap,
   type TodaySlot,
 } from '@/lib/api';
-import { buildSwapMap, mondayOf, shiftWeek } from '@/lib/timetable';
+import { mondayOf, shiftWeek } from '@/lib/timetable';
 import { CACHE_KEYS, getCached, setCached } from '@/lib/offline-store';
 
 export interface UseTimetableOptions {
@@ -16,51 +16,108 @@ export interface UseTimetableOptions {
   onAttendanceLogged?: () => void;
 }
 
+interface LoadedWeek {
+  entries: TimetableSlot[];
+  /** True when this week has no stored snapshot and follows the default. */
+  isDefault: boolean;
+}
+
+/**
+ * The week cache holds the whole `TimetableWeek` payload (that is what
+ * `api.request` stores for `/timetable/week`). Always read `.entries` from it —
+ * treating the cached object as the entry array is what blanked the grid.
+ */
+function readWeekCache(week: string): TimetableSlot[] | null {
+  const cached = getCached<{ entries?: TimetableSlot[] }>(CACHE_KEYS.weekFor(week));
+  return Array.isArray(cached?.entries) ? cached.entries : null;
+}
+
+function writeWeekCache(week: string, entries: TimetableSlot[], isDefault: boolean) {
+  setCached(CACHE_KEYS.weekFor(week), {
+    weekStart: week,
+    isDefault,
+    isPast: week < mondayOf(new Date()),
+    entries,
+  });
+}
+
+/** Cached lists can be stale or malformed; never hand a non-array to the grid. */
+function asEntries<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
+/**
+ * Timetable controller.
+ *
+ * Model: `timetable_slots` on the server is the **default template** used by
+ * every future week. Each week is shown as its own snapshot, so a change made
+ * while viewing a week (drag, add, remove, cancel) stays in that week and never
+ * leaks into the default or into other weeks. Past weeks are read-only for the
+ * schedule but still accept attendance fixes.
+ *
+ * "Edit default" mode swaps the grid over to the template itself.
+ */
 export function useTimetable(courses: CourseStats[], options: UseTimetableOptions = {}) {
   const [weekStart, setWeekStart] = useState(() => mondayOf(new Date()));
+  const [isDefaultMode, setIsDefaultMode] = useState(false);
+  const [weekIsDefault, setWeekIsDefault] = useState(true);
   const [slots, setSlots] = useState<TimetableSlot[]>(
-    () => getCached<TimetableSlot[]>(CACHE_KEYS.timetable) ?? []
-  );
-  const [swaps, setSwaps] = useState<TimetableSwap[]>(
-    () => getCached<TimetableSwap[]>(CACHE_KEYS.swapsFor(mondayOf(new Date())))
-      ?? getCached<TimetableSwap[]>(CACHE_KEYS.swaps)
-      ?? []
+    () => readWeekCache(mondayOf(new Date()))
+      ?? asEntries(getCached<TimetableSlot[]>(CACHE_KEYS.timetable))
   );
   const [today, setToday] = useState<TodaySlot[]>(
-    () => getCached<TodaySlot[]>(CACHE_KEYS.today) ?? []
+    () => asEntries(getCached<TodaySlot[]>(CACHE_KEYS.today))
   );
   const [loading, setLoading] = useState(
-    () => !getCached<TimetableSlot[]>(CACHE_KEYS.timetable)
+    () => readWeekCache(mondayOf(new Date())) === null
   );
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const thisWeekStart = mondayOf(new Date());
+  const isCurrentWeek = weekStart === thisWeekStart;
+  const isPastWeek = weekStart < thisWeekStart;
+  /** Past weeks lock the schedule; "Edit default" always unlocks the grid. */
+  const canEditSchedule = isDefaultMode || !isPastWeek;
+
+  const courseInfo = useCallback(
+    (courseId: string): TimetableCourseInfo => {
+      const course = courses.find((c) => c.id === courseId);
+      return course
+        ? { id: course.id, code: course.code, name: course.name }
+        : { id: courseId, code: '', name: '' };
+    },
+    [courses],
+  );
+
+  const loadWeek = useCallback(async (): Promise<LoadedWeek> => {
+    if (isDefaultMode) {
+      return { entries: asEntries<TimetableSlot>(await api.getTimetable()), isDefault: false };
+    }
+    const data = await api.getWeekSchedule(weekStart);
+    const entries = asEntries<TimetableSlot>(data?.entries);
+    writeWeekCache(weekStart, entries, Boolean(data?.isDefault));
+    return { entries, isDefault: Boolean(data?.isDefault) };
+  }, [isDefaultMode, weekStart]);
+
   const refetch = useCallback(async () => {
-    const [slotData, swapData, todayData] = await Promise.all([
-      api.getTimetable(),
-      api.getSwaps(weekStart),
-      api.getToday(),
-    ]);
-    setSlots(slotData);
-    setSwaps(swapData);
-    setToday(todayData);
-  }, [weekStart]);
+    const [weekData, todayData] = await Promise.all([loadWeek(), api.getToday()]);
+    setSlots(asEntries<TimetableSlot>(weekData.entries));
+    setWeekIsDefault(weekData.isDefault);
+    setToday(asEntries<TodaySlot>(todayData));
+  }, [loadWeek]);
 
   useEffect(() => {
     let cancelled = false;
 
     const run = async () => {
       try {
-        const [slotData, swapData, todayData] = await Promise.all([
-          api.getTimetable(),
-          api.getSwaps(weekStart),
-          api.getToday(),
-        ]);
+        const [weekData, todayData] = await Promise.all([loadWeek(), api.getToday()]);
         if (cancelled) return;
-        setSlots(slotData);
-        setSwaps(swapData);
-        setToday(todayData);
+        setSlots(asEntries<TimetableSlot>(weekData.entries));
+        setWeekIsDefault(weekData.isDefault);
+        setToday(asEntries<TodaySlot>(todayData));
         setError(null);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load timetable');
@@ -73,16 +130,51 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
     return () => {
       cancelled = true;
     };
-  }, [weekStart]);
+  }, [loadWeek]);
 
   /**
-   * Switch the visible week. The new week starts from its cached swaps (or an
-   * empty/default schedule) so the previous week's swaps never bleed through
-   * while the fetch is in flight.
+   * Optimistic mutation helper. Applies `optimistic` to state (and the week
+   * cache) synchronously, then fires `action()`. A 4xx reverts the snapshot;
+   * network failures are absorbed by api.request's outbox.
    */
+  const mutate = useCallback(
+    async (optimistic: TimetableSlot[], action: () => Promise<unknown>) => {
+      const previous = slots;
+      const previousIsDefault = weekIsDefault;
+
+      setActionError(null);
+      setBusy(true);
+      setSlots(optimistic);
+      if (isDefaultMode) setCached(CACHE_KEYS.timetable, optimistic);
+      else writeWeekCache(weekStart, optimistic, false);
+      if (!isDefaultMode) setWeekIsDefault(false);
+
+      try {
+        await action();
+        void refetch();
+      } catch (err) {
+        setSlots(previous);
+        if (isDefaultMode) setCached(CACHE_KEYS.timetable, previous);
+        else writeWeekCache(weekStart, previous, previousIsDefault);
+        if (!isDefaultMode) setWeekIsDefault(previousIsDefault);
+        setActionError(err instanceof Error ? err.message : 'Action failed');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [slots, weekIsDefault, isDefaultMode, weekStart, refetch],
+  );
+
+  /** Persists the given week entries (no-op in default mode, which uses slot routes). */
+  const saveWeek = useCallback(
+    (next: TimetableSlot[]) => api.saveWeekSchedule(weekStart, next),
+    [weekStart],
+  );
+
   const changeWeek = useCallback((next: string) => {
+    setIsDefaultMode(false);
     setWeekStart(next);
-    setSwaps(getCached<TimetableSwap[]>(CACHE_KEYS.swapsFor(next)) ?? []);
+    setSlots(readWeekCache(next) ?? []);
   }, []);
 
   const goPrevWeek = useCallback(
@@ -100,97 +192,72 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
     [changeWeek],
   );
 
-  /**
-   * Optimistic mutation helper. Applies `mutator` to state + localStorage
-   * synchronously, then fires `action()` in the background. If the server
-   * returns a 4xx (thrown by api.request), the snapshot is reverted. Network
-   * errors are already absorbed by api.request (outbox enqueue) so the
-   * optimistic state is preserved.
-   */
-  const runOptimistic = useCallback(
-    async (
-      mutator: () => void,
-      action: () => Promise<unknown>,
-      cacheKeys: string[]
-    ) => {
-      const prevSlots = [...slots];
-      const prevSwaps = [...swaps];
+  const toggleDefaultMode = useCallback(() => {
+    setIsDefaultMode((value) => !value);
+  }, []);
 
-      setBusy(true);
-      mutator();
+  /** Drops this week's snapshot so it follows the default template again. */
+  const resetWeek = useCallback(async () => {
+    setActionError(null);
+    setBusy(true);
+    try {
+      const data = await api.resetWeekSchedule(weekStart);
+      setSlots(data.entries);
+      setWeekIsDefault(true);
+      return true;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not reset this week');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }, [weekStart]);
 
-      try {
-        await action();
-        // Silent background revalidation: reconcile with server without
-        // showing a loading spinner.
-        void refetch();
-      } catch (err) {
-        // 4xx server error: revert to previous snapshot
-        setSlots(prevSlots);
-        setSwaps(prevSwaps);
-        for (const key of cacheKeys) {
-          if (key === CACHE_KEYS.timetable) setCached(key, prevSlots);
-          else if (key.startsWith('kontrol_cache_swaps')) setCached(key, prevSwaps);
-        }
-        setActionError(err instanceof Error ? err.message : 'Action failed');
-      } finally {
-        setBusy(false);
-      }
-    },
-    [slots, swaps, refetch]
-  );
-
-  /** Runs an action, surfaces failures as actionError, then refreshes the grid. */
-  const runAction = useCallback(
-    async (action: () => Promise<unknown>) => {
-      setActionError(null);
-      setBusy(true);
-      try {
-        await action();
-        await refetch();
-        return true;
-      } catch (err) {
-        setActionError(err instanceof Error ? err.message : 'Action failed');
-        return false;
-      } finally {
-        setBusy(false);
-      }
-    },
-    [refetch],
-  );
-
+  /** Adds a module to a slot, replacing whatever already sits there. */
   const place = useCallback(
     (courseId: string, dayOfWeek: number, slotIndex: number) => {
       const def = timetableSlots.find((s) => s.index === slotIndex);
       if (!def) return;
 
-      const course = courses.find((c) => c.id === courseId);
-      const tempId = `opt_place_${Date.now()}`;
+      const occupant = slots.find(
+        (s) => s.dayOfWeek === dayOfWeek && s.startTime === def.startTime,
+      );
+
+      if (occupant) {
+        if (occupant.courseId === courseId) return;
+        const next = slots.map((s) =>
+          s.id === occupant.id
+            ? { ...s, courseId, course: courseInfo(courseId), isCancelled: false }
+            : s,
+        );
+        void mutate(
+          next,
+          isDefaultMode
+            ? () => api.updateSlot(occupant.id, { courseId })
+            : () => saveWeek(next),
+        );
+        return;
+      }
+
       const newSlot: TimetableSlot = {
-        id: tempId,
+        id: `opt_place_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         courseId,
         dayOfWeek,
         startTime: def.startTime,
         endTime: def.endTime,
         venue: null,
         isCancelled: false,
-        course: course
-          ? { id: course.id, code: course.code, name: course.name }
-          : { id: courseId, code: '', name: '' },
+        course: courseInfo(courseId),
       };
-
-      const mutator = () => {
-        setSlots([...slots, newSlot]);
-        setCached(CACHE_KEYS.timetable, [...slots, newSlot]);
-      };
-
-      void runOptimistic(
-        mutator,
-        () => api.placeSlot({ courseId, dayOfWeek, slotIndex }),
-        [CACHE_KEYS.timetable]
+      const next = [...slots, newSlot];
+      void mutate(
+        next,
+        isDefaultMode
+          ? () => api.placeSlot({ courseId, dayOfWeek, slotIndex })
+          : () => saveWeek(next),
       );
     },
-    [courses, slots, runOptimistic]
+    [slots, courseInfo, mutate, isDefaultMode, saveWeek],
   );
 
   const move = useCallback(
@@ -198,171 +265,115 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
       const def = timetableSlots.find((s) => s.index === slotIndex);
       if (!def) return;
 
-      const mutator = () => {
-        const next = slots.map((s) =>
-          s.id === slotId ? { ...s, dayOfWeek, startTime: def.startTime, endTime: def.endTime } : s
-        );
-        setSlots(next);
-        setCached(CACHE_KEYS.timetable, next);
-      };
-
-      void runOptimistic(
-        mutator,
-        () => api.moveSlot(slotId, { dayOfWeek, slotIndex }),
-        [CACHE_KEYS.timetable]
+      const next = slots.map((s) =>
+        s.id === slotId
+          ? { ...s, dayOfWeek, startTime: def.startTime, endTime: def.endTime }
+          : s,
+      );
+      void mutate(
+        next,
+        isDefaultMode
+          ? () => api.moveSlot(slotId, { dayOfWeek, slotIndex })
+          : () => saveWeek(next),
       );
     },
-    [slots, runOptimistic]
+    [slots, mutate, isDefaultMode, saveWeek],
   );
 
-  /** Removes a slot from the base grid; reverts its weekly swap first, if any. */
   const unassign = useCallback(
     (slotId: string) => {
-      const swapMap = buildSwapMap(swaps);
-      const swap = swapMap.get(slotId);
-
-      const mutator = () => {
-        let next = slots.filter((s) => s.id !== slotId);
-        setSlots(next);
-        setCached(CACHE_KEYS.timetable, next);
-        if (swap) {
-          const nextSwaps = swaps.filter((s) => s.id !== swap.id);
-          setSwaps(nextSwaps);
-          setCached(CACHE_KEYS.swaps, nextSwaps);
-          setCached(CACHE_KEYS.swapsFor(weekStart), nextSwaps);
-        }
-      };
-
-      void runOptimistic(
-        mutator,
-        async () => {
-          if (swap) await api.toggleSwap(swap.slotAId, swap.slotBId, weekStart);
-          await api.removeSlot(slotId);
-        },
-        [CACHE_KEYS.timetable, CACHE_KEYS.swaps, CACHE_KEYS.swapsFor(weekStart)]
+      const next = slots.filter((s) => s.id !== slotId);
+      void mutate(
+        next,
+        isDefaultMode ? () => api.removeSlot(slotId) : () => saveWeek(next),
       );
     },
-    [slots, swaps, weekStart, runOptimistic]
+    [slots, mutate, isDefaultMode, saveWeek],
   );
 
   const setVenue = useCallback(
     (slotId: string, venue: string | null) => {
-      const mutator = () => {
-        const next = slots.map((s) =>
-          s.id === slotId ? { ...s, venue: venue ?? null } : s
-        );
-        setSlots(next);
-        setCached(CACHE_KEYS.timetable, next);
-      };
-
-      void runOptimistic(
-        mutator,
-        () => api.updateSlot(slotId, { venue }),
-        [CACHE_KEYS.timetable]
+      const next = slots.map((s) => (s.id === slotId ? { ...s, venue } : s));
+      void mutate(
+        next,
+        isDefaultMode ? () => api.updateSlot(slotId, { venue }) : () => saveWeek(next),
       );
     },
-    [slots, runOptimistic]
+    [slots, mutate, isDefaultMode, saveWeek],
   );
 
   const toggleCancelled = useCallback(
     (slotId: string, isCancelled: boolean) => {
-      const mutator = () => {
-        const next = slots.map((s) =>
-          s.id === slotId ? { ...s, isCancelled } : s
-        );
-        setSlots(next);
-        setCached(CACHE_KEYS.timetable, next);
-      };
-
-      void runOptimistic(
-        mutator,
-        () => api.updateSlot(slotId, { isCancelled }),
-        [CACHE_KEYS.timetable]
+      const next = slots.map((s) => (s.id === slotId ? { ...s, isCancelled } : s));
+      void mutate(
+        next,
+        isDefaultMode ? () => api.updateSlot(slotId, { isCancelled }) : () => saveWeek(next),
       );
     },
-    [slots, runOptimistic]
+    [slots, mutate, isDefaultMode, saveWeek],
   );
 
-  /** Creating for an already-swapped pair reverts it (server handles the toggle). */
-  const toggleSwap = useCallback(
+  /** Exchanges which module runs in two slots (rooms stay with the period). */
+  const swap = useCallback(
     (slotAId: string, slotBId: string) => {
-      const mutator = () => {
-        const existing = swaps.find(
-          (s) => (s.slotAId === slotAId && s.slotBId === slotBId) || (s.slotAId === slotBId && s.slotBId === slotAId)
-        );
-        let next: TimetableSwap[];
-        if (existing) {
-          next = swaps.filter((s) => s.id !== existing.id);
-        } else {
-          const tempId = `opt_swap_${Date.now()}`;
-          // Populate the fake swap from the real slots so the grid can resolve
-          // the exchanged modules immediately, before the server round-trip.
-          const slotA = slots.find((s) => s.id === slotAId);
-          const slotB = slots.find((s) => s.id === slotBId);
-          next = [
-            ...swaps,
-            {
-              id: tempId,
-              weekStart,
-              slotAId,
-              slotBId,
-              createdAt: '',
-              a: {
-                slotId: slotAId,
-                courseId: slotA?.courseId ?? '',
-                dayOfWeek: slotA?.dayOfWeek ?? 1,
-                startTime: slotA?.startTime ?? '',
-                code: slotA?.course.code ?? '',
-                name: slotA?.course.name ?? '',
-              },
-              b: {
-                slotId: slotBId,
-                courseId: slotB?.courseId ?? '',
-                dayOfWeek: slotB?.dayOfWeek ?? 1,
-                startTime: slotB?.startTime ?? '',
-                code: slotB?.course.code ?? '',
-                name: slotB?.course.name ?? '',
-              },
-            },
-          ];
-        }
-        setSwaps(next);
-        setCached(CACHE_KEYS.swapsFor(weekStart), next);
-      };
+      const a = slots.find((s) => s.id === slotAId);
+      const b = slots.find((s) => s.id === slotBId);
+      if (!a || !b || a.courseId === b.courseId) return;
 
-      void runOptimistic(
-        mutator,
-        () => api.toggleSwap(slotAId, slotBId, weekStart),
-        [CACHE_KEYS.swapsFor(weekStart)]
+      const next = slots.map((s) => {
+        if (s.id === slotAId) return { ...s, courseId: b.courseId, course: b.course };
+        if (s.id === slotBId) return { ...s, courseId: a.courseId, course: a.course };
+        return s;
+      });
+      void mutate(
+        next,
+        isDefaultMode
+          ? () => api.swapBaseSlots(slotAId, slotBId)
+          : () => saveWeek(next),
       );
     },
-    [slots, swaps, weekStart, runOptimistic]
+    [slots, mutate, isDefaultMode, saveWeek],
   );
 
-  /** Logs attendance for the module effectively running a period this week. */
+  /** Logs attendance for the module running a period on a given date. */
   const logForCell = useCallback(
     (courseId: string, slotIndex: number, status: LogStatus, reason?: string, logDate?: string) => {
       const slotTime = timetableSlots.find((s) => s.index === slotIndex)?.startTime;
-      return runAction(async () => {
-        await api.logAttendance(courseId, status, reason, { logDate, slotTime });
-        options.onAttendanceLogged?.();
-      });
+      return (async () => {
+        setActionError(null);
+        setBusy(true);
+        try {
+          await api.logAttendance(courseId, status, reason, { logDate, slotTime });
+          await refetch();
+          options.onAttendanceLogged?.();
+          return true;
+        } catch (err) {
+          setActionError(err instanceof Error ? err.message : 'Action failed');
+          return false;
+        } finally {
+          setBusy(false);
+        }
+      })();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runAction, options.onAttendanceLogged]
+    [refetch, options.onAttendanceLogged]
   );
 
   return {
     courses,
     slots,
-    swaps,
     today,
     weekStart,
-    isCurrentWeek: weekStart === mondayOf(new Date()),
+    isCurrentWeek,
+    isPastWeek,
+    isDefaultMode,
+    isDefaultSchedule: weekIsDefault,
+    canEditSchedule,
     goPrevWeek,
     goNextWeek,
     goToThisWeek,
-    swapMap: buildSwapMap(swaps),
+    toggleDefaultMode,
+    resetWeek,
     loading,
     error,
     actionError,
@@ -374,7 +385,7 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
     unassign,
     setVenue,
     toggleCancelled,
-    toggleSwap,
+    swap,
     logForCell,
   };
 }
