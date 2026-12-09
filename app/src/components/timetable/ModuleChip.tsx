@@ -2,6 +2,7 @@ import { useDraggable } from '@dnd-kit/core';
 import { MapPin } from 'lucide-react';
 import type { TimetableCourseInfo, TimetableSlot, LogStatus } from '@/lib/api';
 import { dragIdForSlot } from '@/lib/timetable';
+import { LOG_STATUS } from '@/lib/attendance-status';
 
 interface ModuleChipProps {
   slot: TimetableSlot;
@@ -21,6 +22,15 @@ export function ModuleChip({ slot, course, isCancelled, logStatus, showLogBadge 
     disabled: locked,
   });
 
+  // A recorded status wins over the neutral glass look, so a glance down the
+  // week shows what has already been logged.
+  const accent = logStatus ? LOG_STATUS[logStatus] : null;
+  const tone = accent
+    ? accent.cardClass
+    : isCancelled
+      ? 'border-slate-500/40 bg-slate-800/40'
+      : 'border-white/15 bg-slate-900/70 hover:bg-slate-800/60';
+
   return (
     <div
       ref={setNodeRef}
@@ -29,12 +39,15 @@ export function ModuleChip({ slot, course, isCancelled, logStatus, showLogBadge 
       onContextMenu={(e) => e.preventDefault()}
       className={`draggable-item relative h-full rounded-2xl border p-3 pr-9 text-left transition-all select-none outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
         locked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
-      } ${isDragging ? 'opacity-30' : ''} ${
-        isCancelled
-          ? 'border-rose-500/30 bg-rose-950/40'
-          : 'border-white/15 bg-slate-900/70 hover:bg-slate-800/60'
-      }`}
+      } ${isDragging ? 'opacity-30' : ''} ${tone}`}
     >
+      {accent && (
+        <span
+          aria-hidden
+          className={`absolute left-1 top-2.5 bottom-2.5 w-[3px] rounded-full ${accent.barClass}`}
+        />
+      )}
+
       <div className={`flex items-start justify-between gap-2 ${isCancelled ? 'opacity-60 line-through' : ''}`}>
         <div className="min-w-0">
           <span className="text-[10px] font-mono font-semibold text-indigo-300">{course.code}</span>

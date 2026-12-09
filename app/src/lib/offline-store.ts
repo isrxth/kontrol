@@ -163,15 +163,21 @@ export function applyOptimisticAttendance(courseId: string, status: LogStatus): 
     const skipped = c.skippedCount + (status === 'SKIPPED' ? 1 : 0);
     const ghost = c.ghostCount + (status === 'GHOST' ? 1 : 0);
     const cancelled = c.cancelledCount + (status === 'CANCELLED' ? 1 : 0);
-    const held = attended + skipped + ghost;
-    const attendancePercentage = held > 0 ? Math.round(((attended + ghost) / held) * 100) : 100;
 
-    // Remaining safe skips: ((attended + ghost) - requiredRatio * held) / requiredRatio
+    // Mirrors calculateRisk() on the server so the card never flashes a value
+    // that snaps back after the refetch.
+    const effectiveAttended = attended + ghost;
+    const sessionsHeld = effectiveAttended + skipped;
+    const attendancePercentage = sessionsHeld > 0
+      ? Math.round((effectiveAttended / sessionsHeld) * 100)
+      : 100;
+
     const ratio = c.requiredRatio || 0.8;
-    const remainingSkips = Math.max(0, Math.floor((attended + ghost - ratio * held) / ratio));
+    const maxSafeSkips = Math.floor(c.totalLectures * (1 - ratio));
+    const remainingSkips = maxSafeSkips - skipped;
 
     const riskLevel: 'SAFE' | 'WARNING' | 'DANGER' =
-      remainingSkips <= 0 ? 'DANGER' : remainingSkips <= 2 ? 'WARNING' : 'SAFE';
+      remainingSkips < 0 ? 'DANGER' : remainingSkips <= 1 ? 'WARNING' : 'SAFE';
 
     return {
       ...c,

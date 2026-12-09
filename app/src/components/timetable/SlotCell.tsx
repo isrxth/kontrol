@@ -4,6 +4,7 @@ import { Ban, CalendarX2, CheckCircle2, MapPin, Plus, Trash2, XCircle, Ghost, Lo
 import type { GridCell } from '@/lib/timetable';
 import { cellDroppableId, DAY_SHORT_LABELS } from '@/lib/timetable';
 import type { LogStatus } from '@/lib/api';
+import { LOG_STATUS } from '@/lib/attendance-status';
 import { ModuleChip } from './ModuleChip';
 
 interface SlotCellProps {
@@ -49,6 +50,7 @@ export function SlotCell({
   const dropHighlight = isOver && dragActive && !locked;
   const showPlus = dragActive && !cell.slot && !locked;
   const hasLog = Boolean(logStatus);
+  const accent = logStatus ? LOG_STATUS[logStatus] : null;
 
   return (
     <div
@@ -60,7 +62,9 @@ export function SlotCell({
           : cell.slot
             ? isHoliday
               ? 'border-amber-500/20 bg-amber-500/10'
-              : 'border-white/10 bg-white/[0.03]'
+              : accent
+                ? `border-white/[0.06] bg-white/[0.03] ${accent.ringClass}`
+                : 'border-white/10 bg-white/[0.03]'
             : 'border-dashed border-white/10 bg-white/[0.015] hover:border-white/20'
       }`}
     >
@@ -81,17 +85,11 @@ export function SlotCell({
         </div>
       ) : null}
 
-      {hasLog && (
-        <div className={`absolute -top-1 right-1 z-20 flex items-center gap-1 px-2 py-0.5 rounded-full border text-[8px] font-semibold backdrop-blur-sm
-          ${logStatus === 'ATTENDED'
-            ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
-            : logStatus === 'SKIPPED'
-            ? 'border-rose-500/30 bg-rose-500/15 text-rose-400'
-            : logStatus === 'GHOST'
-            ? 'border-violet-500/30 bg-violet-500/15 text-violet-400'
-            : 'border-slate-500/30 bg-slate-500/15 text-slate-400'
-          }`}>
-          {logStatus === 'ATTENDED' ? 'Attended' : logStatus === 'SKIPPED' ? 'Skipped' : logStatus === 'GHOST' ? 'Ghost' : 'Holiday'}
+      {logStatus === 'CANCELLED' && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <span className="rounded-full border border-slate-500/40 bg-slate-900/80 px-2 py-0.5 text-[9px] font-semibold text-slate-300 backdrop-blur-sm">
+            Holiday
+          </span>
         </div>
       )}
 

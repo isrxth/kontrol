@@ -176,9 +176,22 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
   const cellLogStatus = useCallback((cell: GridCell): LogStatus | null => {
     if (!cell.cell) return null;
     const cellDate = dateForDay(weekStart, cell.dayOfWeek);
-    const key = `${cell.cell.course.id}|${cellDate}|${cell.startTime}`;
-    return weekLogs.get(key) ?? null;
-  }, [weekLogs, weekStart]);
+    const courseId = cell.cell.course.id;
+
+    // Slot-scoped log (logged from the timetable itself): exact match.
+    const exact = weekLogs.get(`${courseId}|${cellDate}|${cell.startTime}`);
+    if (exact) return exact;
+
+    // Quick actions log the module for the whole day (no slot time). Only apply
+    // that to the grid when the module runs a single period that day, so one tap
+    // can never light up two lectures of the same module.
+    const courseLevel = weekLogs.get(`${courseId}|${cellDate}|`);
+    if (!courseLevel) return null;
+    const periodsThatDay = slots.filter(
+      (slot) => slot.courseId === courseId && slot.dayOfWeek === cell.dayOfWeek,
+    ).length;
+    return periodsThatDay === 1 ? courseLevel : null;
+  }, [weekLogs, weekStart, slots]);
 
   const isHolidayDate = useCallback((date: string): boolean => {
     return holidayDates.has(date);

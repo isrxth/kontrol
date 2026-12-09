@@ -51,7 +51,7 @@ export const ModuleCarousel = memo(function ModuleCarousel({
             onClick={() => {
               onSelectCourse?.(course);
             }}
-            className={`snap-start shrink-0 w-[176px] h-[116px] rounded-[20px] p-3.5
+            className={`snap-start shrink-0 w-[176px] h-[124px] rounded-[20px] p-3.5
               flex flex-col justify-between cursor-pointer select-none
               transition-all duration-200 active:scale-[0.97]
               ${
@@ -90,6 +90,11 @@ export const ModuleCarousel = memo(function ModuleCarousel({
               </div>
             </div>
 
+            {/* Logged counts: makes a tap on Attended / Skip / Ghost visible */}
+            <p className="text-[10px] text-slate-500 tabular-nums leading-tight">
+              {course.attendedCount} attended · {course.skippedCount} skipped
+            </p>
+
             {/* Bottom row */}
             <div className="flex items-end justify-between gap-1">
               <div className="min-w-0 pr-1">
@@ -120,7 +125,7 @@ export const ModuleCarousel = memo(function ModuleCarousel({
           onAddModule();
         }}
         aria-label="Add module"
-        className="snap-start shrink-0 w-[84px] h-[116px] rounded-[20px]
+        className="snap-start shrink-0 w-[84px] h-[124px] rounded-[20px]
           border border-dashed border-white/20 bg-[#161b2e]/40
           flex flex-col items-center justify-center gap-1
           hover:border-white/35 active:scale-[0.97] transition-all duration-150 cursor-pointer"
