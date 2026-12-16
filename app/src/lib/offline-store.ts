@@ -10,6 +10,7 @@ export const CACHE_KEYS = {
   activities: 'kontrol_cache_activities',
   holidays: 'kontrol_cache_holidays',
   holidaysFor: (weekStart: string) => `kontrol_cache_holidays_${weekStart}`,
+  weekLogsFor: (weekStart: string) => `kontrol_cache_week_logs_${weekStart}`,
 } as const;
 
 export const OUTBOX_KEY = 'kontrol_offline_outbox';

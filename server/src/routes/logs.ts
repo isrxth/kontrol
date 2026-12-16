@@ -23,6 +23,34 @@ function toLogDto(row: AttendanceLogRow) {
   };
 }
 
+/** All logs in an inclusive date range (used by the timetable week view). */
+router.get('/logs/week', async (req, res, next) => {
+  try {
+    const from = typeof req.query.from === 'string' && DATE_PATTERN.test(req.query.from) && isValidDateOnly(req.query.from)
+      ? req.query.from
+      : null;
+    const to = typeof req.query.to === 'string' && DATE_PATTERN.test(req.query.to) && isValidDateOnly(req.query.to)
+      ? req.query.to
+      : null;
+    if (!from || !to) {
+      return res.status(400).json({ error: 'from and to must be valid YYYY-MM-DD dates' });
+    }
+    if (from > to) {
+      return res.status(400).json({ error: 'from must be on or before to' });
+    }
+
+    const logs = await query<AttendanceLogRow>(
+      `SELECT * FROM attendance_logs
+        WHERE log_date >= $1 AND log_date <= $2
+        ORDER BY log_date DESC, created_at DESC`,
+      [from, to],
+    );
+    res.json(logs.map(toLogDto));
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/:id/logs', async (req, res, next) => {
   try {
     const logs = await query<AttendanceLogRow>(

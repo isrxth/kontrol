@@ -14,6 +14,8 @@ import { CACHE_KEYS, getCached, setCached } from '@/lib/offline-store';
 export interface UseTimetableOptions {
   /** Called after any attendance log so parent stats can refresh. */
   onAttendanceLogged?: () => void;
+  /** Called before the save round-trip so counts/cards update instantly. */
+  onAttendanceOptimistic?: (courseId: string, status: LogStatus) => void;
 }
 
 interface LoadedWeek {
@@ -342,12 +344,17 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
       return (async () => {
         setActionError(null);
         setBusy(true);
+        // Show the change immediately; the server round-trip and refetches
+        // reconcile in the background.
+        options.onAttendanceOptimistic?.(courseId, status);
         try {
           await api.logAttendance(courseId, status, reason, { logDate, slotTime });
           await refetch();
           options.onAttendanceLogged?.();
           return true;
         } catch (err) {
+          // Save rejected: pull stats back to server truth and report it.
+          options.onAttendanceLogged?.();
           setActionError(err instanceof Error ? err.message : 'Action failed');
           return false;
         } finally {
@@ -356,7 +363,7 @@ export function useTimetable(courses: CourseStats[], options: UseTimetableOption
       })();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [refetch, options.onAttendanceLogged]
+    [refetch, options.onAttendanceOptimistic, options.onAttendanceLogged]
   );
 
   return {

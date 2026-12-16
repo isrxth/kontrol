@@ -32,6 +32,15 @@ import {
   todayLocal,
 } from '@/lib/timetable';
 import { CACHE_KEYS, getCached, setCached } from '@/lib/offline-store';
+import {
+  applyOptimisticWeekLog,
+  logKey,
+  mergeWeekLogs,
+  readWeekLogs,
+  WEEK_LOGS_EVENT,
+  writeWeekLogs,
+  type OptimisticLogDetail,
+} from '@/lib/week-logs';
 import { hapticAction, hapticWarning } from '@/lib/haptics';
 import type { TimetableController } from '@/hooks/useTimetable';
 import { ModulePalette } from './ModulePalette';
@@ -75,7 +84,9 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
   const [venueEdit, setVenueEdit] = useState<{ slotId: string; code: string; venue: string } | null>(null);
 
   // ── Week-scoped attendance / holiday state ──────────────────────────
-  const [weekLogs, setWeekLogs] = useState<Map<string, LogStatus>>(new Map());
+  const [weekLogs, setWeekLogs] = useState<Map<string, LogStatus>>(
+    () => readWeekLogs(weekStart),
+  );
   const [holidayDates, setHolidayDates] = useState<Set<string>>(
     () => new Set(getCached<string[]>(CACHE_KEYS.holidaysFor(weekStart)) ?? []),
   );
@@ -106,37 +117,31 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
       .map((cell) => ({ courseId: cell.cell!.course.id, startTime: cell.startTime }));
   }, [grid]);
 
-  // Switching weeks starts from a clean sheet: the previous week's badges must
-  // never linger while the new week loads.
+  // Switching weeks starts from that week's cached logs so accents show on the
+  // first frame; the fetch below then reconciles with the server.
   useEffect(() => {
-    setWeekLogs(new Map());
+    setWeekLogs(readWeekLogs(weekStart));
     setOpenSheet(null);
     setHolidayDates(new Set(getCached<string[]>(CACHE_KEYS.holidaysFor(weekStart)) ?? []));
   }, [weekStart]);
 
-  // ── Fetch logs for the visible week ─────────────────────────────────
+  // ── Fetch logs for the visible week (one batch request) ─────────────
   useEffect(() => {
     let cancelled = false;
 
     const run = async () => {
       try {
+        const logs = await api.getWeekLogs(startDate, endDate);
         const logMap = new Map<string, LogStatus>();
         const cancelledByDate = new Map<string, Set<string>>();
 
-        for (const course of courses) {
-          try {
-            const logs = await api.getLogs(course.id);
-            for (const log of logs) {
-              if (log.logDate < startDate || log.logDate > endDate) continue;
-              logMap.set(`${log.courseId}|${log.logDate}|${log.slotTime ?? ''}`, log.status);
-              if (log.status === 'CANCELLED' && log.slotTime) {
-                const times = cancelledByDate.get(log.logDate) ?? new Set<string>();
-                times.add(log.slotTime);
-                cancelledByDate.set(log.logDate, times);
-              }
-            }
-          } catch {
-            // Individual course log fetch failure is non-fatal
+        for (const log of logs) {
+          if (log.logDate < startDate || log.logDate > endDate) continue;
+          logMap.set(logKey(log.courseId, log.logDate, log.slotTime), log.status);
+          if (log.status === 'CANCELLED' && log.slotTime) {
+            const times = cancelledByDate.get(log.logDate) ?? new Set<string>();
+            times.add(log.slotTime);
+            cancelledByDate.set(log.logDate, times);
           }
         }
 
@@ -155,17 +160,37 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
         }
 
         if (!cancelled) {
-          setWeekLogs(logMap);
+          // Keep optimistic writes that are still in flight so a stale
+          // response can't wipe a just-logged accent.
+          const merged = mergeWeekLogs(weekStart, logMap);
+          setWeekLogs(merged);
+          writeWeekLogs(weekStart, merged);
           setHolidayDates(holidaySet);
         }
       } catch {
-        // ignore
+        // Network/API failure: keep the cached + optimistic state already shown.
       }
     };
 
     void run();
     return () => { cancelled = true; };
-  }, [courses, slots, weekStart, startDate, endDate]);
+  }, [slots, weekStart, startDate, endDate]);
+
+  // ── Listen for optimistic logs logged from other surfaces ───────────
+  useEffect(() => {
+    const onOptimisticLog = (event: Event) => {
+      const detail = (event as CustomEvent<OptimisticLogDetail>).detail;
+      if (!detail || detail.weekStart !== weekStart) return;
+      setWeekLogs((prev) => {
+        const next = new Map(prev);
+        if (detail.status) next.set(detail.key, detail.status);
+        else next.delete(detail.key);
+        return next;
+      });
+    };
+    window.addEventListener(WEEK_LOGS_EVENT, onOptimisticLog);
+    return () => window.removeEventListener(WEEK_LOGS_EVENT, onOptimisticLog);
+  }, [weekStart]);
 
   // ── Persist holiday state per week so it survives tab switches ──────
   useEffect(() => {
@@ -285,13 +310,14 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
 
     const cellDate = dateForDay(weekStart, cell.dayOfWeek);
     const courseId = cell.cell.course.id;
-    const key = `${courseId}|${cellDate}|${cell.startTime}`;
+    const key = logKey(courseId, cellDate, cell.startTime);
     const wasCancelled = weekLogs.get(key) === 'CANCELLED';
     const previous = new Map(weekLogs);
     const next = new Map(weekLogs);
     if (wasCancelled) next.delete(key);
     else next.set(key, 'CANCELLED');
     setWeekLogs(next);
+    writeWeekLogs(weekStart, next);
 
     try {
       if (wasCancelled) {
@@ -305,6 +331,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
       void hapticAction();
     } catch {
       setWeekLogs(previous);
+      writeWeekLogs(weekStart, previous);
     }
   }, [weekLogs, weekStart, toggleCancelled, canEditSchedule]);
 
@@ -313,7 +340,15 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
       const course = cell.cell?.course;
       if (course) {
         const cellDate = dateForDay(weekStart, cell.dayOfWeek);
-        void logForCell(course.id, cell.slotIndex, status, undefined, cellDate);
+        const previous = cellLogStatus(cell);
+        // Flip the cell's accent before the network round-trip; revert if the
+        // server rejects the write.
+        applyOptimisticWeekLog(weekStart, course.id, cellDate, cell.startTime, status);
+        void logForCell(course.id, cell.slotIndex, status, undefined, cellDate).then((ok) => {
+          if (!ok) {
+            applyOptimisticWeekLog(weekStart, course.id, cellDate, cell.startTime, previous);
+          }
+        });
         void hapticAction();
       }
     },
@@ -351,9 +386,10 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
 
     // Optimistically add holiday logs
     for (const entry of entries) {
-      weekLogs.set(`${entry.courseId}|${date}|${entry.startTime}`, 'CANCELLED');
+      weekLogs.set(logKey(entry.courseId, date, entry.startTime), 'CANCELLED');
     }
     setWeekLogs(new Map(weekLogs));
+    writeWeekLogs(weekStart, weekLogs);
     setHolidayDates(new Set([...holidayDates, date]));
 
     let serverError = false;
@@ -367,11 +403,12 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
 
     if (serverError) {
       setWeekLogs(prevWeekLogs);
+      writeWeekLogs(weekStart, prevWeekLogs);
       setHolidayDates(prevHolidayDates);
     } else {
       void hapticAction();
     }
-  }, [effectiveDayEntries, weekLogs, holidayDates]);
+  }, [effectiveDayEntries, weekLogs, holidayDates, weekStart]);
 
   const undoHoliday = useCallback(async (date: string) => {
     const dayOfWeek = [1, 2, 3, 4, 5].find((d) => dateForDay(weekStart, d) === date);
@@ -382,9 +419,10 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
 
     // Optimistically remove
     for (const entry of entries) {
-      weekLogs.delete(`${entry.courseId}|${date}|${entry.startTime}`);
+      weekLogs.delete(logKey(entry.courseId, date, entry.startTime));
     }
     setWeekLogs(new Map(weekLogs));
+    writeWeekLogs(weekStart, weekLogs);
     setHolidayDates(new Set([...holidayDates].filter((d) => d !== date)));
 
     let serverError = false;
@@ -398,6 +436,7 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
 
     if (serverError) {
       setWeekLogs(prevWeekLogs);
+      writeWeekLogs(weekStart, prevWeekLogs);
       setHolidayDates(prevHolidayDates);
     } else {
       void hapticAction();
@@ -501,22 +540,36 @@ export function TimetableBoard({ timetable }: TimetableBoardProps) {
     );
   };
 
-  // Clear Log handler: treat as deleting the log for that cell/date
+  // Clear Log handler: treat as deleting the log for that cell/date. Works for
+  // both slot-scoped logs and course-level quick-action logs.
   const handleClearLog = useCallback(async (cell: GridCell) => {
     if (!cell.cell) return;
     const cellDate = dateForDay(weekStart, cell.dayOfWeek);
-    const prevWeekLogs = new Map(weekLogs);
-    const key = `${cell.cell.course.id}|${cellDate}|${cell.startTime}`;
-    weekLogs.delete(key);
-    setWeekLogs(new Map(weekLogs));
+    const courseId = cell.cell.course.id;
+    const exact = weekLogs.get(logKey(courseId, cellDate, cell.startTime));
+    const previous = cellLogStatus(cell);
+
+    if (exact) {
+      applyOptimisticWeekLog(weekStart, courseId, cellDate, cell.startTime, null);
+    } else {
+      applyOptimisticWeekLog(weekStart, courseId, cellDate, null, null);
+    }
 
     try {
-      await api.deleteLog(cell.cell.course.id, cellDate, undefined, cell.startTime);
+      if (exact) {
+        await api.deleteLog(courseId, cellDate, undefined, cell.startTime);
+      } else {
+        await api.deleteLog(courseId, cellDate);
+      }
       void hapticAction();
     } catch {
-      setWeekLogs(prevWeekLogs);
+      if (exact) {
+        applyOptimisticWeekLog(weekStart, courseId, cellDate, cell.startTime, previous);
+      } else {
+        applyOptimisticWeekLog(weekStart, courseId, cellDate, null, previous);
+      }
     }
-  }, [weekLogs, weekStart]);
+  }, [weekLogs, weekStart, cellLogStatus]);
 
   // Wrap onLog to handle CLEAR
   const originalOnLog = handlers.onLog;

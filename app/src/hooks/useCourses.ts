@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type CourseStats, type LogStatus, type NewCourseInput, type UpdateCourseInput } from '@/lib/api';
 import { CACHE_KEYS, getCached, setCached, applyOptimisticAttendance } from '@/lib/offline-store';
+import { todayLocal } from '@/lib/dates';
+import { applyOptimisticWeekLog, discardOptimisticWeekLog, logKey, mondayOfDate } from '@/lib/week-logs';
 
 export function useCourses() {
   const [courses, setCourses] = useState<CourseStats[]>(
@@ -68,13 +70,24 @@ export function useCourses() {
   }, []);
 
   const logAttendance = useCallback(async (courseId: string, status: LogStatus, reason?: string) => {
+    // Update every surface that shows attendance right away: the course stats
+    // (card counts) and the week-log cache/event the timetable reads from.
     applyOptimisticAttendance(courseId, status);
-    // Sync to Supabase silently in the background; optimistic state is the
-    // primary device source of truth.
-    void api.logAttendance(courseId, status, reason).then(
-      () => void fetchStats(),
-      () => {} // network error handled by offline outbox
-    );
+    const logDate = todayLocal();
+    const weekStart = mondayOfDate(logDate);
+    applyOptimisticWeekLog(weekStart, courseId, logDate, null, status);
+
+    try {
+      await api.logAttendance(courseId, status, reason, { logDate });
+      // Reconcile with server truth in the background.
+      void fetchStats();
+    } catch {
+      // Save was rejected (not a network drop, which the outbox absorbs):
+      // drop the optimistic mark and snap counts back to the server.
+      discardOptimisticWeekLog(logKey(courseId, logDate, null));
+      applyOptimisticWeekLog(weekStart, courseId, logDate, null, null);
+      void fetchStats();
+    }
   }, [fetchStats]);
 
   const addCourse = useCallback(async (input: NewCourseInput) => {

@@ -311,6 +311,9 @@ export const api = {
 
   getLogs: (courseId: string) => request<AttendanceLog[]>(`/courses/${courseId}/logs`),
 
+  getWeekLogs: (from: string, to: string) =>
+    request<AttendanceLog[]>(`/courses/logs/week?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+
   logAttendance: (courseId: string, status: LogStatus, reason?: string, options?: { logDate?: string; slotTime?: string }) =>
     request<AttendanceLog>(`/courses/${courseId}/logs`, {
       method: 'POST',

@@ -17,7 +17,7 @@ import { AuthGate } from '@/components/AuthGate';
 import { ModuleFormModal } from '@/components/ModuleFormModal';
 import { LabBadge } from '@/components/LabBadge';
 import { syncAllNotifications } from '@/lib/notifications';
-import { useOutboxStatus } from '@/lib/offline-store';
+import { applyOptimisticAttendance, useOutboxStatus } from '@/lib/offline-store';
 import { hapticAction, hapticTap, hapticWarning } from '@/lib/haptics';
 import { bucketOf } from '@/components/vault/vault';
 import type { CourseStats, TodaySlot, Activity, NewCourseInput } from '@/lib/api';
@@ -55,7 +55,10 @@ export default function App() {
 function MainApp() {
   const [activeTab, setActiveTab] = useState('overview');
   const { courses, loading, error, refetch, logAttendance, addCourse, updateCourse, deleteCourse } = useCourses();
-  const timetable = useTimetable(courses, { onAttendanceLogged: refetch });
+  const timetable = useTimetable(courses, {
+    onAttendanceLogged: refetch,
+    onAttendanceOptimistic: (courseId, status) => applyOptimisticAttendance(courseId, status),
+  });
   const projectsCtrl = useProjects();
   const activitiesCtrl = useActivities();
   const [showAddModal, setShowAddModal] = useState(false);
